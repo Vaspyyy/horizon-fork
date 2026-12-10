@@ -563,6 +563,8 @@ pub(super) struct Remote {
     /// The level's hashed seed (login, respawn): the folder of its kept chunks
     /// (`server_terrain::level_dir`).
     pub(super) hashed_seed: i64,
+    /// PunyPumpkin Titanic Continental LOD seed advertised via `punypumpkin:continental_lod`.
+    pub(in crate::game) continental_lod_seed: Option<u64>,
     /// What chunk packets decode with (the dimension's height and sky, the
     /// biome registry); replaced whenever one of them changes.
     pub(super) chunk_format: Arc<ChunkFormat>,

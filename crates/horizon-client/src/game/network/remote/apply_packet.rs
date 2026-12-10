@@ -53,6 +53,22 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_protocol::passage_sync::CHANNEL => {
                 self.remote_passage_sync(&p.data);
             }
+            // PunyPumpkin Titanic Continental far-LOD handshake (seed + vertical bounds).
+            C::CustomPayload(p) if p.channel == horizon_client::punypumpkin_lod::CHANNEL => {
+                if let Some(info) = horizon_client::punypumpkin_lod::parse_handshake(&p.data)
+                    && let Some(remote) = self.remote.as_mut()
+                    && remote.continental_lod_seed != Some(info.seed)
+                {
+                    remote.continental_lod_seed = Some(info.seed);
+                    log::info!(
+                        "Horizon: PunyPumpkin Titanic Continental LOD enabled (seed={}, y={}..{})",
+                        info.seed,
+                        info.min_y,
+                        info.min_y + info.height
+                    );
+                    self.clear_lod();
+                }
+            }
             // PingDebugMonitor.onPongReceived.
             C::PongResponse(p) => {
                 let delay = self.debug_millis() - p.time;

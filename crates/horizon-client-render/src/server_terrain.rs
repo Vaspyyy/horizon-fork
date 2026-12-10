@@ -204,19 +204,29 @@ impl Bobby {
 pub struct ServerTerrain {
     dir: PathBuf,
     bobby: Option<Bobby>,
+    fallback: Option<Arc<dyn LodSource>>,
     state: Mutex<State>,
     warned: std::sync::atomic::AtomicBool,
 }
 
 impl ServerTerrain {
     pub fn new(dir: PathBuf) -> Arc<Self> {
-        Self::with_bobby(dir, None)
+        Self::with_bobby_and_fallback(dir, None, None)
     }
 
     pub fn with_bobby(dir: PathBuf, bobby: Option<Bobby>) -> Arc<Self> {
+        Self::with_bobby_and_fallback(dir, bobby, None)
+    }
+
+    pub fn with_bobby_and_fallback(
+        dir: PathBuf,
+        bobby: Option<Bobby>,
+        fallback: Option<Arc<dyn LodSource>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             dir,
             bobby,
+            fallback,
             state: Mutex::default(),
             warned: Default::default(),
         })
@@ -551,8 +561,10 @@ fn decode(tag: &Tag) -> Option<Columns> {
 
 impl LodSource for ServerTerrain {
     fn sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
+        let fallback = self.fallback.clone().map(LodSource::sampler);
         Box::new(Sampler {
             terrain: self,
+            fallback,
             details: Vec::new(),
         })
     }
@@ -563,23 +575,36 @@ impl LodSource for ServerTerrain {
 
 struct Sampler {
     terrain: Arc<ServerTerrain>,
+    fallback: Option<Box<dyn LodSampler>>,
     details: Vec<LodDetail>,
 }
 
 impl LodSampler for Sampler {
     fn fork(&self) -> Option<Box<dyn LodSampler>> {
+        let fallback = self.fallback.as_ref().and_then(|fb| fb.fork());
         Some(Box::new(Self {
             terrain: self.terrain.clone(),
+            fallback,
             details: Vec::new(),
         }))
     }
-    /// Stored chunks come back whole; the others are known empty.
+    /// Stored chunks come back whole; unvisited chunks fall back to the
+    /// procedural continental LOD sampler when provided, else empty.
     fn request_detail(&mut self, chunks: &[(i32, i32)], _center: [i32; 2]) {
         for &(x, z) in chunks {
-            let columns = self
-                .terrain
-                .chunk(x, z)
-                .unwrap_or_else(|| Arc::new(std::array::from_fn(|_| Column::default())));
+            let columns = self.terrain.chunk(x, z).unwrap_or_else(|| {
+                if let Some(fb) = &mut self.fallback {
+                    let bx = x << 4;
+                    let bz = z << 4;
+                    Arc::new(std::array::from_fn(|i| {
+                        let lx = (i & 15) as i32;
+                        let lz = (i >> 4) as i32;
+                        fb.column(bx + lx, bz + lz)
+                    }))
+                } else {
+                    Arc::new(std::array::from_fn(|_| Column::default()))
+                }
+            });
             self.details.push(((x, z), columns));
         }
     }
@@ -595,41 +620,42 @@ impl LodSampler for Sampler {
         self.column(x, z).surface
     }
     fn column(&mut self, x: i32, z: i32) -> Column {
-        self.terrain
-            .chunk(x >> 4, z >> 4)
-            .map(|c| c[((z & 15) * 16 + (x & 15)) as usize].clone())
-            .unwrap_or_default()
+        if let Some(c) = self.terrain.chunk(x >> 4, z >> 4) {
+            return c[((z & 15) * 16 + (x & 15)) as usize].clone();
+        }
+        if let Some(fb) = &mut self.fallback {
+            return fb.column(x, z);
+        }
+        Column::default()
     }
-    /// A cell of `width` blocks from one stored chunk: its own area up to a
-    /// chunk, else the stored chunk nearest the cell's middle (the server
-    /// sent only the chunks a player came near), when most of the cell is
-    /// stored.
+    /// A cell of `width` blocks from one stored chunk when observed, falling
+    /// back to the procedural continental LOD sampler for unvisited far terrain.
     fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> Column {
         if width <= 16 {
-            let Some(chunk) = self.terrain.chunk(x >> 4, z >> 4) else {
-                return Column::default();
-            };
-            let width = width.max(1) as usize;
-            let lx = (x & 15) as usize & !(width - 1);
-            let lz = (z & 15) as usize & !(width - 1);
-            return Column::reduced(&chunk, lx, lz, width);
-        }
-        // Only over a cell the server sent most of, as `Column::reduced`
-        // keeps what fills half a cell: one chunk drawn as a whole cell stood
-        // as a flat slab far wider than anything seen there, until finer
-        // tiles replaced it with the nothing they know of.
-        let side = width >> 4;
-        // Wider cells are never mostly sent, and counting them would open
-        // thousands of region files.
-        if side > MAX_KEPT_SIDE {
+            if let Some(chunk) = self.terrain.chunk(x >> 4, z >> 4) {
+                let width = width.max(1) as usize;
+                let lx = (x & 15) as usize & !(width - 1);
+                let lz = (z & 15) as usize & !(width - 1);
+                return Column::reduced(&chunk, lx, lz, width);
+            }
+            if let Some(fb) = &mut self.fallback {
+                return fb.reduced_column(x, z, width);
+            }
             return Column::default();
         }
-        let (count, nearest) = self.terrain.kept(x >> 4, z >> 4, side);
-        (count * 2 >= (side * side) as usize)
-            .then(|| nearest.and_then(|(cx, cz)| self.terrain.chunk(cx, cz)))
-            .flatten()
-            .map(|chunk| Column::reduced(&chunk, 0, 0, 16))
-            .unwrap_or_default()
+        let side = width >> 4;
+        if side <= MAX_KEPT_SIDE {
+            let (count, nearest) = self.terrain.kept(x >> 4, z >> 4, side);
+            if count * 2 >= (side * side) as usize
+                && let Some(chunk) = nearest.and_then(|(cx, cz)| self.terrain.chunk(cx, cz))
+            {
+                return Column::reduced(&chunk, 0, 0, 16);
+            }
+        }
+        if let Some(fb) = &mut self.fallback {
+            return fb.reduced_column(x, z, width);
+        }
+        Column::default()
     }
 }
 

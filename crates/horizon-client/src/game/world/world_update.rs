@@ -148,7 +148,18 @@ impl Game<'_> {
                         });
                     terrain::Bobby::new(bobby, decode, self.res.facts())
                 });
-                terrain::ServerTerrain::with_bobby(dir, bobby) as _
+                let fallback: Option<Arc<dyn horizon_client::streaming::LodSource>> =
+                    (remote.level == "minecraft:overworld")
+                        .then_some(remote.continental_lod_seed)
+                        .flatten()
+                        .map(|seed| {
+                            horizon_client::punypumpkin_lod::ContinentalLodSource::new(
+                                seed,
+                                self.pack.assets.registry,
+                                self.res.biomes(),
+                            ) as _
+                        });
+                terrain::ServerTerrain::with_bobby_and_fallback(dir, bobby, fallback) as _
             }),
             _ => Some(self.streaming.lod_source()),
         };
