@@ -2562,6 +2562,7 @@ dependencies = [
  "naga",
  "png",
  "pollster",
+ "pumpkin-reterraforged",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -5520,6 +5521,10 @@ dependencies = [
  "quote",
  "syn 3.0.6",
 ]
+
+[[package]]
+name = "pumpkin-reterraforged"
+version = "0.1.0"
 
 [[package]]
 name = "quick-error"
