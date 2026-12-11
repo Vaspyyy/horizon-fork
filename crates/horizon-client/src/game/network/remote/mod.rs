@@ -565,6 +565,9 @@ pub(super) struct Remote {
     pub(super) hashed_seed: i64,
     /// PunyPumpkin Guildmark Continental LOD handshake advertised via `punypumpkin:continental_lod`.
     pub(in crate::game) continental_lod: Option<horizon_client::punypumpkin_lod::ContinentalLodInfo>,
+    /// Guildmark TTI interactivity probe send time & completion flag (`guildmark:session`).
+    pub(in crate::game) tti_probe_sent: Option<std::time::Instant>,
+    pub(in crate::game) tti_probe_done: bool,
     /// What chunk packets decode with (the dimension's height and sky, the
     /// biome registry); replaced whenever one of them changes.
     pub(super) chunk_format: Arc<ChunkFormat>,

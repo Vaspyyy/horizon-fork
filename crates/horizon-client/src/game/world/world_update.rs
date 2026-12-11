@@ -180,6 +180,32 @@ impl Game<'_> {
         if let Err(e) = horizon_client::spans::time("poll_remote", || self.poll_remote()) {
             log::warn!("Horizon: {e}");
         }
+        // Fire one-shot Guildmark Time-To-Interactive (TTI) probe once spawn 3x3 chunks,
+        // world renderer, and continental_lod handshake are all ready!
+        if self.world_renderer_ready
+            && self.world.chunks.len() >= 9
+            && let Some(remote) = self.remote.as_mut()
+            && remote.continental_lod.is_some()
+            && !remote.tti_probe_done
+            && remote.tti_probe_sent.is_none()
+        {
+            remote.tti_probe_sent = Some(std::time::Instant::now());
+            log::info!(
+                "Horizon: Guildmark TTI physics_and_rpg_ready chunks={}",
+                self.world.chunks.len(),
+            );
+            let mut probe = Vec::with_capacity(9);
+            probe.push(1u8);
+            probe.extend_from_slice(&0x474d_5454_4930_3031u64.to_le_bytes());
+            self.send(
+                horizon_protocol::packets::play::Serverbound::CustomPayload(
+                    horizon_protocol::packets::custom_payload::CustomPayload {
+                        channel: "guildmark:session".into(),
+                        data: probe,
+                    },
+                ),
+            );
+        }
         if self.export.is_none()
             && let Err(e) = self.advance_studio_replay()
         {

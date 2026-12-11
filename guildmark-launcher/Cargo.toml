@@ -1,0 +1,29 @@
+[package]
+name = "guildmark-launcher"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0"
+description = "Guildmark Fusion RPG Launcher — dark-iron & gold GPUI Fast launcher with supervised PunyPumpkin sidecar, <1.5s boot, and 1-click horizon-friends Co-Op."
+
+[workspace]
+
+[dependencies]
+gpui = { package = "gpui-fast", version = "0.1.15" }
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.15", features = ["wayland", "x11", "font-kit"] }
+horizon-friends = { path = "../crates/horizon-friends" }
+guildmark-world = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "bdac2958d6e6e6224c70e6eb1d7ee4bde1ccde29" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.1"
+dirs = "5"
+uuid = { version = "1", features = ["v4"] }
+cpal = "0.16"
+symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis"] }
+arboard = "3"
+
+[profile.fast]
+inherits = "release"
+opt-level = 2
+lto = "off"
+codegen-units = 16
+debug = 0

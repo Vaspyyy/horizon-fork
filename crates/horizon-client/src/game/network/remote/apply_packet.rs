@@ -53,6 +53,24 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_protocol::passage_sync::CHANNEL => {
                 self.remote_passage_sync(&p.data);
             }
+            // Guildmark session control & Time-To-Interactive (TTI) server RTT ack.
+            C::CustomPayload(p) if p.channel == "guildmark:session" => {
+                if p.data.len() >= 9
+                    && p.data[0] == 2
+                    && let Some(remote) = self.remote.as_mut()
+                    && !remote.tti_probe_done
+                {
+                    remote.tti_probe_done = true;
+                    let rtt_ms = remote
+                        .tti_probe_sent
+                        .map_or(0, |t| t.elapsed().as_millis());
+                    log::info!(
+                        "Horizon: Guildmark TTI input_ack_rtt_done rtt_ms={} chunks={}",
+                        rtt_ms,
+                        self.world.chunks.len(),
+                    );
+                }
+            }
             // PunyPumpkin Guildmark Continental far-LOD handshake (v2/v3: version, seed, bounds, era, wonders).
             C::CustomPayload(p) if p.channel == horizon_client::punypumpkin_lod::CHANNEL => {
                 if let Some(info) = horizon_client::punypumpkin_lod::parse_handshake(&p.data)

@@ -377,6 +377,8 @@ impl Game<'_> {
             viewed: Default::default(),
             hashed_seed: 0,
             continental_lod: None,
+            tti_probe_sent: None,
+            tti_probe_done: false,
             chunk_format: Arc::new(ChunkFormat::new(
                 &DimensionType::vanilla("minecraft:overworld"),
                 Vec::new(),
@@ -633,6 +635,8 @@ impl Game<'_> {
             viewed: Default::default(),
             hashed_seed: 0,
             continental_lod: None,
+            tti_probe_sent: None,
+            tti_probe_done: false,
             chunk_format: Arc::new(ChunkFormat::new(
                 &DimensionType::vanilla("minecraft:overworld"),
                 Vec::new(),
