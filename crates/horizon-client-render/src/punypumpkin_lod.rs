@@ -318,16 +318,38 @@ impl ContinentalLodSource {
         let biome_kind = choose_biome(col, gm.region.kind, x, z);
         let biome = self.biome_ids[biome_kind as usize];
 
-        // 1. Far-LOD architectural silhouettes (Capital walls/bastions/keep/lighthouse,
-        //    Village guildhalls, Wardfire beacons, built Era V World-Wonders).
-        if let Some(sil) = self.world.sample_lod_silhouette(
-            x,
-            z,
-            col.surface_y,
-            width,
-            self.world_era,
-            self.built_wonders_mask,
-        ) {
+        // 1. Seamless architectural silhouettes across ALL LOD strides (including near-LOD width 1-2
+        //    matching PunyPumpkin's real starter masonry block-for-block!).
+        let arch_sil = self
+            .world
+            .sample_lod_silhouette(
+                x,
+                z,
+                col.surface_y,
+                width,
+                self.world_era,
+                self.built_wonders_mask,
+            )
+            .or_else(|| {
+                self.world
+                    .sample_chunk_structure(
+                        x,
+                        z,
+                        col.surface_y,
+                        self.world_era,
+                        self.built_wonders_mask,
+                    )
+                    .map(|span| {
+                        let (top_y, material) = match span.roof_top_y {
+                            Some(ry) if ry > span.wall_top_y => (ry, span.roof_material),
+                            _ => (span.wall_top_y, span.wall_material),
+                        };
+                        guildmark_world::LodSilhouette { top_y, material }
+                    })
+            });
+        if let Some(sil) = arch_sil
+            && sil.top_y > col.surface_y
+        {
             return Surface {
                 height: sil.top_y + 1,
                 state: self.blocks.silhouette_state(sil.material),

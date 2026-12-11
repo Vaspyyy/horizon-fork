@@ -11,7 +11,7 @@ description = "Guildmark Fusion RPG Launcher — dark-iron & gold GPUI Fast laun
 gpui = { package = "gpui-fast", version = "0.1.15" }
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.15", features = ["wayland", "x11", "font-kit"] }
 horizon-friends = { path = "../crates/horizon-friends" }
-guildmark-world = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "bdac2958d6e6e6224c70e6eb1d7ee4bde1ccde29" }
+guildmark-world = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "64426002af21b830e9eac2e08857f0ef22037800" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1"
