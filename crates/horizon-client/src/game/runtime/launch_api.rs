@@ -71,6 +71,11 @@ pub const OPTIONS: &[LaunchOption] = &[
         "The signed-in account, as the session JSON below. Read once, then deleted.",
     ),
     option(
+        "--guildmark-assets",
+        Some("DIR"),
+        "Zero-conversion Guildmark src/main/resources corpus root.",
+    ),
+    option(
         "--session-stdin",
         None,
         "The same JSON on standard input, so it never touches the disk.",

@@ -219,6 +219,21 @@ impl Game<'_> {
         if !self.settings.horizon.fog {
             horizon_client::fog::clear_distance_fog(&mut fog, &input);
         }
+        // Guildmark Phase C regional atmospheric fog tint & smooth haze closure (HDR-safe: finite [0..1] pre-tonemap).
+        if self.title.is_none()
+            && fog_type == FogType::Atmospheric
+            && self.guildmark.atmosphere.active
+        {
+            let (tinted_rgb, tinted_end) = self.guildmark.atmosphere.apply_to_atmospheric_fog(
+                [fog.color[0], fog.color[1], fog.color[2]],
+                fog.environmental_end,
+            );
+            fog.color = [tinted_rgb[0], tinted_rgb[1], tinted_rgb[2], fog.color[3]];
+            if self.settings.horizon.fog && tinted_end < fog.environmental_end {
+                fog.environmental_end = tinted_end;
+                fog.sky_end = fog.sky_end.min(tinted_end * 1.15);
+            }
+        }
         if self.title.is_none() {
             fog.color =
                 self.native_fog_color_now(self.clock.fraction() as f32, at, fog_type, fog.color);

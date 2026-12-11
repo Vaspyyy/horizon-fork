@@ -82,6 +82,8 @@ pub(crate) struct Options {
     pub(super) session_file: Option<String>,
     /// `--session-stdin`: the session file's JSON comes on standard input instead.
     pub(super) session_stdin: bool,
+    /// `--guildmark-assets DIR`: zero-conversion Guildmark `src/main/resources` corpus root.
+    pub(super) guildmark_assets: Option<PathBuf>,
 }
 
 impl Options {
@@ -247,6 +249,7 @@ impl Options {
             quick_play: None,
             session_file: std::env::var("HORIZON_SESSION_FILE").ok(),
             session_stdin: false,
+            guildmark_assets: None,
         };
         for argument in rest {
             match argument {
@@ -355,6 +358,7 @@ impl Options {
                             "--server" | "--quickPlayMultiplayer" => o.server = Some(value),
                             "--name" => o.player_name = Some(value),
                             "--session-file" => o.session_file = Some(value),
+                            "--guildmark-assets" => o.guildmark_assets = Some(value.into()),
                             "--control-socket" => o.control = Some(value.into()),
                             "--transfers" => {
                                 o.transfers =

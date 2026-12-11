@@ -180,6 +180,7 @@ impl Game<'_> {
         if let Err(e) = horizon_client::spans::time("poll_remote", || self.poll_remote()) {
             log::warn!("Horizon: {e}");
         }
+        self.tick_guildmark();
         // Fire one-shot Guildmark Time-To-Interactive (TTI) probe once spawn 3x3 chunks,
         // world renderer, and continental_lod handshake are all ready!
         if self.world_renderer_ready

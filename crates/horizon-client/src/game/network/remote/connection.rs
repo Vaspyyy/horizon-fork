@@ -131,6 +131,7 @@ impl Game<'_> {
             return Ok(());
         }
         self.join_world_rest()?;
+        self.guildmark.reset_session();
         self.client_logging_out();
         if let Err(error) = self.join_server(address, name, None, cookies, lan, realm) {
             log::warn!("Horizon: could not join server: {error}");
@@ -810,6 +811,7 @@ impl Game<'_> {
                 None => self.begin_closing_save(false),
             };
         }
+        self.guildmark.reset_session();
         self.client_logging_out();
         self.finish_perf();
         if reason.is_none() {

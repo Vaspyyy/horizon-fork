@@ -303,8 +303,8 @@ pub fn spawn_horizon_client(
 
     let (game_dir, home_dir) = prepare_client_dir(chronicle_dir, settings);
 
-    Command::new(&settings.horizon_bin)
-        .env("HORIZON_HOME", &home_dir)
+    let mut cmd = Command::new(&settings.horizon_bin);
+    cmd.env("HORIZON_HOME", &home_dir)
         .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
         .args([
             "--resources",
@@ -319,7 +319,13 @@ pub fn spawn_horizon_client(
             &identity.player_name,
             "--quickPlayMultiplayer",
             target_addr,
-        ])
-        .spawn()
+        ]);
+    let dev_assets = std::env::var("GUILDMARK_ASSETS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/home/ransom/Projekte/Guildmark/src/main/resources"));
+    if dev_assets.join("assets").join("guildmark").is_dir() {
+        cmd.args(["--guildmark-assets", &dev_assets.to_string_lossy()]);
+    }
+    cmd.spawn()
         .map_err(|e| format!("failed to launch PunyHorizon: {e}"))
 }

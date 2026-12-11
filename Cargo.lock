@@ -2091,9 +2091,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "guildmark-assets"
+version = "0.1.0"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=8a848862b5e8c37f49ac330b52592edf6658948c#8a848862b5e8c37f49ac330b52592edf6658948c"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "guildmark-client"
+version = "0.1.0"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=8a848862b5e8c37f49ac330b52592edf6658948c#8a848862b5e8c37f49ac330b52592edf6658948c"
+dependencies = [
+ "cpal",
+ "guildmark-assets",
+ "guildmark-protocol",
+ "guildmark-world",
+ "symphonia",
+]
+
+[[package]]
+name = "guildmark-protocol"
+version = "0.1.0"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=8a848862b5e8c37f49ac330b52592edf6658948c#8a848862b5e8c37f49ac330b52592edf6658948c"
+dependencies = [
+ "guildmark-world",
+]
+
+[[package]]
 name = "guildmark-world"
 version = "0.1.0"
-source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=64426002af21b830e9eac2e08857f0ef22037800#64426002af21b830e9eac2e08857f0ef22037800"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=8a848862b5e8c37f49ac330b52592edf6658948c#8a848862b5e8c37f49ac330b52592edf6658948c"
 dependencies = [
  "pumpkin-reterraforged",
 ]
@@ -2345,6 +2374,10 @@ dependencies = [
  "fs4",
  "gilrs",
  "glam",
+ "guildmark-assets",
+ "guildmark-client",
+ "guildmark-protocol",
+ "guildmark-world",
  "horizon-anticheat",
  "horizon-assets",
  "horizon-bench",
@@ -5534,7 +5567,7 @@ dependencies = [
 [[package]]
 name = "pumpkin-reterraforged"
 version = "0.1.0"
-source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=64426002af21b830e9eac2e08857f0ef22037800#64426002af21b830e9eac2e08857f0ef22037800"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=8a848862b5e8c37f49ac330b52592edf6658948c#8a848862b5e8c37f49ac330b52592edf6658948c"
 
 [[package]]
 name = "quick-error"

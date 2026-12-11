@@ -1307,6 +1307,10 @@ struct Game<'a> {
     ambience: horizon_client::ambience::Ambience,
     /// The sound engine was told the game paused (pauseAllExcept).
     sound_paused: bool,
+    /// Guildmark Fusion Phase C client runtime (synced registries, fog, banner, RPG HUD, music).
+    guildmark: guildmark_client::GuildmarkClientState,
+    /// Wall-clock timestamp of the previous `tick_guildmark` call.
+    guildmark_last_tick: Instant,
     /// Minecarts whose `MinecartSoundInstance` is playing.
     cart_sounds: HashSet<u32>,
     /// The minecart the riding sounds were started for (`LocalPlayer.startRiding`).
@@ -5477,6 +5481,7 @@ impl Game<'_> {
             self.gui_layer("minecraft:title", batch, |g, batch| {
                 g.draw_title(batch);
             });
+            self.draw_guildmark_hud(batch);
             self.gui_layer("minecraft:scoreboard_sidebar", batch, |g, batch| {
                 g.draw_scoreboard(batch);
             });
@@ -11538,6 +11543,8 @@ impl<'a> Game<'a> {
             music_notes: Default::default(),
             ambience: Default::default(),
             sound_paused: false,
+            guildmark: guildmark_client::GuildmarkClientState::default(),
+            guildmark_last_tick: Instant::now(),
             cart_sounds: HashSet::new(),
             riding_cart_sounds: None,
             riding_sound: None,
@@ -11983,6 +11990,7 @@ impl<'a> Game<'a> {
             player_model: None,
         };
         game.reset_entity_residency();
+        game.init_guildmark_assets();
         Ok(game)
     }
 }

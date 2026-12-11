@@ -69,7 +69,13 @@ impl Game<'_> {
                         rtt_ms,
                         self.world.chunks.len(),
                     );
+                } else {
+                    self.handle_guildmark_payload(&p.channel, &p.data);
                 }
+            }
+            // Guildmark Phase C protocol channels (`hello`, `registry_sync`, `bootstrap`, `audio_atmo`).
+            C::CustomPayload(p) if p.channel.starts_with("guildmark:") => {
+                self.handle_guildmark_payload(&p.channel, &p.data);
             }
             // PunyPumpkin Guildmark Continental far-LOD handshake (v2/v3: version, seed, bounds, era, wonders).
             C::CustomPayload(p) if p.channel == horizon_client::punypumpkin_lod::CHANNEL => {

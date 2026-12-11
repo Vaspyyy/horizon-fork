@@ -37,8 +37,8 @@ horizon-shaders = { path = "../horizon-shaders" }
 horizon-system = { path = "../horizon-system" }
 horizon-threads = { path = "../horizon-threads" }
 horizon-world = { path = "../horizon-world" }
-pumpkin-reterraforged = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "64426002af21b830e9eac2e08857f0ef22037800" }
-guildmark-world = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "64426002af21b830e9eac2e08857f0ef22037800" }
+pumpkin-reterraforged = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "8a848862b5e8c37f49ac330b52592edf6658948c" }
+guildmark-world = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "8a848862b5e8c37f49ac330b52592edf6658948c" }
 ab_glyph = "0.2.32"
 base64 = "0.22"
 bytemuck = { version = "1.24", features = ["derive"] }
