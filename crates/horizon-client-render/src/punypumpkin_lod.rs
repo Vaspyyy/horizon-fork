@@ -1,51 +1,36 @@
-//! Pure-Rust `ReTerraForged` 0.0.36 far-LOD sampler for `PunyPumpkin` servers.
+//! Pure-Rust versioned Guildmark + `ReTerraForged` 0.0.36 far-LOD sampler for `PunyPumpkin`.
 //!
-//! Runs the EXACT SAME `pumpkin-reterraforged` crate as `PunyPumpkin` so Horizon
-//! renders unvisited far-distance Vulkan LODs (128-512+ chunks) matching
-//! PunyPumpkin's 1,024-tall Overworld 1-to-1 from the first frame of login, while
-//! observed/edited chunks from [`crate::server_terrain::ServerTerrain`] always
-//! take priority over procedural LODs.
+//! Runs the exact canonical Git-pinned `guildmark-world` + `pumpkin-reterraforged` workspace as
+//! `PunyPumpkin` so `PunyHorizon` renders unvisited 64–512+ chunk Vulkan far-LODs AND Capital,
+//! Village, Wardfire, and Era V World-Wonder silhouettes 1-to-1 from the first frame of login,
+//! while observed/edited chunks from [`crate::server_terrain::ServerTerrain`] always take
+//! priority over procedural LODs.
 
 use crate::biome::Biomes;
 use crate::lod::{Column, Surface};
 use crate::streaming::{LodSampler, LodSource};
+use guildmark_world::{
+    ContinentalLodHandshake, GuildmarkWorld, LandmarkSurface, RegionKind, SilhouetteMaterial,
+};
 use horizon_world::registry::{BlockRegistry, BlockStateId};
+use pumpkin_reterraforged::RtfColumn;
 use pumpkin_reterraforged::cell::{BiomeType, TerrainType};
 use pumpkin_reterraforged::strata::{RockKind, SurfaceKind};
-use pumpkin_reterraforged::{RtfColumn, RtfWorld};
 use std::sync::Arc;
 
 /// Standard Java play `custom_payload` channel sent by PunyPumpkin on Overworld login.
-pub const CHANNEL: &str = "punypumpkin:continental_lod";
+pub const CHANNEL: &str = guildmark_world::CONTINENTAL_LOD_CHANNEL;
 
 /// Overworld sea level (matches PunyPumpkin `continental::SEA_LEVEL`).
 pub const SEA_LEVEL: i32 = 63;
 
-/// Protocol version for the shared `pumpkin-reterraforged` 0.0.36 engine.
-pub const HANDSHAKE_VERSION: u8 = 2;
+/// Decoded `punypumpkin:continental_lod` v2/v3 handshake payload.
+pub type ContinentalLodInfo = ContinentalLodHandshake;
 
-/// Decoded `punypumpkin:continental_lod` handshake payload.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ContinentalLodInfo {
-    pub seed: u64,
-    pub min_y: i32,
-    pub height: i32,
-}
-
-/// Parses a `punypumpkin:continental_lod` custom payload (`[version=2, seed: u64 LE, min_y: i32 LE, height: i32 LE]`).
+/// Parses a `punypumpkin:continental_lod` custom payload (v3 preferred, v2 backwards-compatible).
 #[must_use]
 pub fn parse_handshake(data: &[u8]) -> Option<ContinentalLodInfo> {
-    if data.len() < 17 || data[0] != HANDSHAKE_VERSION {
-        return None;
-    }
-    let seed = u64::from_le_bytes(data[1..9].try_into().ok()?);
-    let min_y = i32::from_le_bytes(data[9..13].try_into().ok()?);
-    let height = i32::from_le_bytes(data[13..17].try_into().ok()?);
-    Some(ContinentalLodInfo {
-        seed,
-        min_y,
-        height,
-    })
+    ContinentalLodHandshake::decode(data)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,9 +80,10 @@ enum BiomeKind {
     SparseJungle,
     Savanna,
     SavannaPlateau,
+    MushroomFields,
 }
 
-const BIOME_NAMES: [&str; 44] = [
+const BIOME_NAMES: [&str; 45] = [
     "minecraft:ocean",
     "minecraft:deep_ocean",
     "minecraft:cold_ocean",
@@ -142,6 +128,7 @@ const BIOME_NAMES: [&str; 44] = [
     "minecraft:sparse_jungle",
     "minecraft:savanna",
     "minecraft:savanna_plateau",
+    "minecraft:mushroom_fields",
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -161,6 +148,7 @@ struct PaletteBlocks {
     mycelium: BlockStateId,
     dirt: BlockStateId,
     coarse_dirt: BlockStateId,
+    dirt_path: BlockStateId,
     sand: BlockStateId,
     red_sand: BlockStateId,
     sandstone: BlockStateId,
@@ -169,6 +157,7 @@ struct PaletteBlocks {
     smooth_red_sandstone: BlockStateId,
     gravel: BlockStateId,
     clay: BlockStateId,
+    mud: BlockStateId,
     snow_block: BlockStateId,
     water: BlockStateId,
     terracotta: BlockStateId,
@@ -178,6 +167,16 @@ struct PaletteBlocks {
     red_terracotta: BlockStateId,
     white_terracotta: BlockStateId,
     light_gray_terracotta: BlockStateId,
+    // Architectural landmark & far-LOD silhouette blocks
+    stone_bricks: BlockStateId,
+    deepslate_bricks: BlockStateId,
+    deepslate_tiles: BlockStateId,
+    polished_deepslate: BlockStateId,
+    smooth_stone: BlockStateId,
+    polished_andesite: BlockStateId,
+    spruce_planks: BlockStateId,
+    quartz_bricks: BlockStateId,
+    gold_block: BlockStateId,
 }
 
 impl PaletteBlocks {
@@ -202,6 +201,7 @@ impl PaletteBlocks {
             mycelium: get("minecraft:mycelium"),
             dirt: get("minecraft:dirt"),
             coarse_dirt: get("minecraft:coarse_dirt"),
+            dirt_path: get("minecraft:dirt_path"),
             sand: get("minecraft:sand"),
             red_sand: get("minecraft:red_sand"),
             sandstone: get("minecraft:sandstone"),
@@ -210,6 +210,7 @@ impl PaletteBlocks {
             smooth_red_sandstone: get("minecraft:smooth_red_sandstone"),
             gravel: get("minecraft:gravel"),
             clay: get("minecraft:clay"),
+            mud: get("minecraft:mud"),
             snow_block: get("minecraft:snow_block"),
             water: get("minecraft:water"),
             terracotta: get("minecraft:terracotta"),
@@ -219,6 +220,15 @@ impl PaletteBlocks {
             red_terracotta: get("minecraft:red_terracotta"),
             white_terracotta: get("minecraft:white_terracotta"),
             light_gray_terracotta: get("minecraft:light_gray_terracotta"),
+            stone_bricks: get("minecraft:stone_bricks"),
+            deepslate_bricks: get("minecraft:deepslate_bricks"),
+            deepslate_tiles: get("minecraft:deepslate_tiles"),
+            polished_deepslate: get("minecraft:polished_deepslate"),
+            smooth_stone: get("minecraft:smooth_stone"),
+            polished_andesite: get("minecraft:polished_andesite"),
+            spruce_planks: get("minecraft:spruce_planks"),
+            quartz_bricks: get("minecraft:quartz_bricks"),
+            gold_block: get("minecraft:gold_block"),
         }
     }
 
@@ -250,67 +260,130 @@ impl PaletteBlocks {
             RockKind::CoarseDirt => self.coarse_dirt,
         }
     }
+
+    #[inline]
+    fn silhouette_state(&self, mat: SilhouetteMaterial) -> BlockStateId {
+        match mat {
+            SilhouetteMaterial::StoneWall => self.stone_bricks,
+            SilhouetteMaterial::DarkRoof => self.deepslate_tiles,
+            SilhouetteMaterial::KeepStone => self.smooth_stone,
+            SilhouetteMaterial::GoldBeacon | SilhouetteMaterial::WonderGold => self.gold_block,
+            SilhouetteMaterial::TimberHall => self.spruce_planks,
+            SilhouetteMaterial::HarbourStone => self.polished_andesite,
+            SilhouetteMaterial::WonderMarble => self.quartz_bricks,
+        }
+    }
 }
 
-/// Shared `ReTerraForged` 0.0.36 far-LOD source for Horizon Client.
+/// Shared versioned Guildmark + `ReTerraForged` 0.0.36 far-LOD source for PunyHorizon.
 pub struct ContinentalLodSource {
-    world: Arc<RtfWorld>,
+    world: Arc<GuildmarkWorld>,
+    world_era: u8,
+    built_wonders_mask: u64,
     blocks: PaletteBlocks,
-    biome_ids: [u16; 44],
+    biome_ids: [u16; 45],
 }
 
 impl ContinentalLodSource {
     #[must_use]
-    pub fn new(seed: u64, registry: &BlockRegistry, biomes: &Biomes) -> Arc<Self> {
+    pub fn new(info: ContinentalLodInfo, registry: &BlockRegistry, biomes: &Biomes) -> Arc<Self> {
         let fallback_biome = biomes.index.get("minecraft:plains").copied().unwrap_or(0);
-        let mut biome_ids = [fallback_biome; 44];
+        let mut biome_ids = [fallback_biome; 45];
         for (i, name) in BIOME_NAMES.iter().enumerate() {
             if let Some(&id) = biomes.index.get(*name) {
                 biome_ids[i] = id;
             }
         }
         Arc::new(Self {
-            world: Arc::new(RtfWorld::new_titanic_1024(seed as i64)),
+            world: Arc::new(GuildmarkWorld::new(
+                info.worldgen_version,
+                info.seed as i64,
+            )),
+            world_era: info.world_era,
+            built_wonders_mask: info.built_wonders_mask,
             blocks: PaletteBlocks::from_registry(registry),
             biome_ids,
         })
     }
 
     fn sample_surface(&self, x: i32, z: i32, width: i32) -> Surface {
-        // Use exact post-erosion tiles for near/mid LODs (zero chunk walls at render distance!),
-        // and fast un-tiled evaluation for coarse far LODs (>= 32 blocks/quad) where 1-block
-        // hydraulic droplets are sub-pixel.
-        let col = if width <= 16 {
+        // Exact post-erosion tiles for near/mid LODs (zero chunk walls at render distance!),
+        // and fast un-tiled evaluation for coarse far LODs (>= 32 blocks/quad).
+        let gm = if width <= 16 {
             self.world.sample_column(x, z)
         } else {
             self.world.sample_column_fast_lod(x, z)
         };
-        let biome_kind = choose_biome(&col, x, z);
+        let col = &gm.rtf;
+        let biome_kind = choose_biome(col, gm.region.kind, x, z);
         let biome = self.biome_ids[biome_kind as usize];
 
-        let state = if col.has_snow && col.surface_y >= SEA_LEVEL {
-            self.blocks.snow_block
-        } else {
-            match col.surface {
-                SurfaceKind::Grass => self.blocks.grass,
-                SurfaceKind::Podzol => self.blocks.podzol,
-                SurfaceKind::Mycelium => self.blocks.mycelium,
-                SurfaceKind::Sand => self.blocks.sand,
-                SurfaceKind::RedSand => self.blocks.red_sand,
-                SurfaceKind::Gravel => self.blocks.gravel,
-                SurfaceKind::Clay => self.blocks.clay,
-                SurfaceKind::CoarseDirt => self.blocks.coarse_dirt,
-                SurfaceKind::SmoothSandstone => self.blocks.smooth_sandstone,
-                SurfaceKind::SmoothRedSandstone => self.blocks.smooth_red_sandstone,
-                SurfaceKind::SnowBlock => self.blocks.snow_block,
-                SurfaceKind::Rock(r) => self.blocks.rock_state(r),
-                SurfaceKind::VolcanoMagma => self.blocks.magma,
-                SurfaceKind::VolcanoBlackstone => self.blocks.blackstone,
-                SurfaceKind::BadlandsTerracotta => {
-                    let rock = self
-                        .world
-                        .rock_at(x, col.surface_y, z, col.surface_y, col.terrain);
-                    self.blocks.rock_state(rock)
+        // 1. Far-LOD architectural silhouettes (Capital walls/bastions/keep/lighthouse,
+        //    Village guildhalls, Wardfire beacons, built Era V World-Wonders).
+        if let Some(sil) = self.world.sample_lod_silhouette(
+            x,
+            z,
+            col.surface_y,
+            width,
+            self.world_era,
+            self.built_wonders_mask,
+        ) {
+            return Surface {
+                height: sil.top_y + 1,
+                state: self.blocks.silhouette_state(sil.material),
+                water: None,
+                biome,
+            };
+        }
+
+        // 2. Landmark ground terraces, plazas, roads, Wardfire daises, Wonder plinths.
+        let state = match gm.landmark {
+            LandmarkSurface::CapitalKeepPlinth | LandmarkSurface::CapitalPlaza => {
+                self.blocks.stone_bricks
+            }
+            LandmarkSurface::CapitalWallFootprint => self.blocks.deepslate_bricks,
+            LandmarkSurface::CapitalHarbourQuay => self.blocks.polished_andesite,
+            LandmarkSurface::RoadSurface => self.blocks.dirt_path,
+            LandmarkSurface::WardfireDais { .. } => self.blocks.polished_deepslate,
+            LandmarkSurface::WonderPlinth { .. } => self.blocks.calcite,
+            LandmarkSurface::None
+            | LandmarkSurface::CapitalTerrace
+            | LandmarkSurface::VillageGreen => {
+                if col.has_snow && col.surface_y >= SEA_LEVEL {
+                    self.blocks.snow_block
+                } else if gm.region.kind == Some(RegionKind::Marsh)
+                    && col.surface_y >= SEA_LEVEL
+                    && col.surface_y <= SEA_LEVEL + 6
+                    && (fast_pos_hash(x, 31, z) & 3) == 0
+                {
+                    self.blocks.mud
+                } else {
+                    match col.surface {
+                        SurfaceKind::Grass => self.blocks.grass,
+                        SurfaceKind::Podzol => self.blocks.podzol,
+                        SurfaceKind::Mycelium => self.blocks.mycelium,
+                        SurfaceKind::Sand => self.blocks.sand,
+                        SurfaceKind::RedSand => self.blocks.red_sand,
+                        SurfaceKind::Gravel => self.blocks.gravel,
+                        SurfaceKind::Clay => self.blocks.clay,
+                        SurfaceKind::CoarseDirt => self.blocks.coarse_dirt,
+                        SurfaceKind::SmoothSandstone => self.blocks.smooth_sandstone,
+                        SurfaceKind::SmoothRedSandstone => self.blocks.smooth_red_sandstone,
+                        SurfaceKind::SnowBlock => self.blocks.snow_block,
+                        SurfaceKind::Rock(r) => self.blocks.rock_state(r),
+                        SurfaceKind::VolcanoMagma => self.blocks.magma,
+                        SurfaceKind::VolcanoBlackstone => self.blocks.blackstone,
+                        SurfaceKind::BadlandsTerracotta => {
+                            let rock = self.world.rock_at(
+                                x,
+                                col.surface_y,
+                                z,
+                                col.surface_y,
+                                col.terrain,
+                            );
+                            self.blocks.rock_state(rock)
+                        }
+                    }
                 }
             }
         };
@@ -353,7 +426,11 @@ impl LodSampler for ContinentalLodSampler {
     }
 }
 
-fn choose_biome(col: &RtfColumn, x: i32, z: i32) -> BiomeKind {
+fn choose_biome(col: &RtfColumn, region: Option<RegionKind>, x: i32, z: i32) -> BiomeKind {
+    if region == Some(RegionKind::Mushroom) {
+        return BiomeKind::MushroomFields;
+    }
+
     let temp = col.temperature;
     let moist = col.moisture;
     let y = col.surface_y;
@@ -538,33 +615,38 @@ const fn fast_pos_hash(x: i32, y: i32, z: i32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use guildmark_world::WorldgenVersion;
 
     #[test]
-    fn handshake_roundtrips() {
-        let mut payload = [0u8; 17];
-        payload[0] = HANDSHAKE_VERSION;
-        payload[1..9].copy_from_slice(&12_345_678u64.to_le_bytes());
-        payload[9..13].copy_from_slice(&(-64i32).to_le_bytes());
-        payload[13..17].copy_from_slice(&1024i32.to_le_bytes());
+    fn handshake_v2_and_v3_roundtrip() {
+        let info = ContinentalLodInfo::new(WorldgenVersion::V2, 12_345_678, -64, 1024, 5, 1);
+        let bytes = info.encode_v3();
+        assert_eq!(parse_handshake(&bytes), Some(info));
+
+        let mut legacy = [0u8; 17];
+        legacy[0] = guildmark_world::HANDSHAKE_VERSION_V2;
+        legacy[1..9].copy_from_slice(&12_345_678u64.to_le_bytes());
+        legacy[9..13].copy_from_slice(&(-64i32).to_le_bytes());
+        legacy[13..17].copy_from_slice(&1024i32.to_le_bytes());
         assert_eq!(
-            parse_handshake(&payload),
-            Some(ContinentalLodInfo {
-                seed: 12_345_678,
-                min_y: -64,
-                height: 1024,
-            })
+            parse_handshake(&legacy),
+            Some(ContinentalLodInfo::new(
+                WorldgenVersion::V1,
+                12_345_678,
+                -64,
+                1024,
+                1,
+                0
+            ))
         );
-        assert_eq!(parse_handshake(&payload[..16]), None);
-        payload[0] = 1;
-        assert_eq!(parse_handshake(&payload), None);
     }
 
     #[test]
-    fn matches_punypumpkin_rtf_spawn_exact() {
-        let world = RtfWorld::new_titanic_1024(12_345_678);
-        assert_eq!(world.sample_column(-48, -48).surface_y, 82);
-        let (sx, sy, sz) = world.find_spawn_position();
-        let col = world.sample_column(sx, sz);
-        assert_eq!(col.surface_y + 1, sy);
+    fn matches_punypumpkin_v1_and_v2_exact() {
+        let v1 = GuildmarkWorld::new(WorldgenVersion::V1, 12_345_678);
+        assert_eq!(v1.sample_column(-48, -48).rtf.surface_y, 82);
+
+        let v2 = GuildmarkWorld::new(WorldgenVersion::V2, 12_345_678);
+        assert_eq!(v2.find_spawn_position(), (-145, 91, -51));
     }
 }

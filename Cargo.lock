@@ -2091,6 +2091,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "guildmark-world"
+version = "0.1.0"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=bdac2958d6e6e6224c70e6eb1d7ee4bde1ccde29#bdac2958d6e6e6224c70e6eb1d7ee4bde1ccde29"
+dependencies = [
+ "pumpkin-reterraforged",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2527,6 +2535,7 @@ dependencies = [
  "cpal",
  "flate2",
  "glam",
+ "guildmark-world",
  "half",
  "horizon-assets",
  "horizon-client-core",
@@ -5525,6 +5534,7 @@ dependencies = [
 [[package]]
 name = "pumpkin-reterraforged"
 version = "0.1.0"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=bdac2958d6e6e6224c70e6eb1d7ee4bde1ccde29#bdac2958d6e6e6224c70e6eb1d7ee4bde1ccde29"
 
 [[package]]
 name = "quick-error"

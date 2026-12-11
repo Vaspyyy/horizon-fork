@@ -76,7 +76,6 @@ members = [
     "crates/horizon-shader-api",
     "crates/horizon-release-sign",
     "crates/horizon-mod-deps",
-    "crates/pumpkin-reterraforged",
     "xtask",
 ]
 resolver = "2"

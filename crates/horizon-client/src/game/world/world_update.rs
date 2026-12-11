@@ -150,11 +150,11 @@ impl Game<'_> {
                 });
                 let fallback: Option<Arc<dyn horizon_client::streaming::LodSource>> =
                     (remote.level == "minecraft:overworld")
-                        .then_some(remote.continental_lod_seed)
+                        .then_some(remote.continental_lod)
                         .flatten()
-                        .map(|seed| {
+                        .map(|info| {
                             horizon_client::punypumpkin_lod::ContinentalLodSource::new(
-                                seed,
+                                info,
                                 self.pack.assets.registry,
                                 self.res.biomes(),
                             ) as _

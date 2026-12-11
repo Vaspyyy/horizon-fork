@@ -53,18 +53,21 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_protocol::passage_sync::CHANNEL => {
                 self.remote_passage_sync(&p.data);
             }
-            // PunyPumpkin Titanic Continental far-LOD handshake (seed + vertical bounds).
+            // PunyPumpkin Guildmark Continental far-LOD handshake (v2/v3: version, seed, bounds, era, wonders).
             C::CustomPayload(p) if p.channel == horizon_client::punypumpkin_lod::CHANNEL => {
                 if let Some(info) = horizon_client::punypumpkin_lod::parse_handshake(&p.data)
                     && let Some(remote) = self.remote.as_mut()
-                    && remote.continental_lod_seed != Some(info.seed)
+                    && remote.continental_lod != Some(info)
                 {
-                    remote.continental_lod_seed = Some(info.seed);
+                    remote.continental_lod = Some(info);
                     log::info!(
-                        "Horizon: PunyPumpkin Titanic Continental LOD enabled (seed={}, y={}..{})",
+                        "Horizon: PunyPumpkin Guildmark LOD enabled (worldgen=V{}, seed={}, y={}..{}, era={}, wonders=0x{:x})",
+                        info.worldgen_version.as_u32(),
                         info.seed,
                         info.min_y,
-                        info.min_y + info.height
+                        info.min_y + info.height,
+                        info.world_era,
+                        info.built_wonders_mask,
                     );
                     self.clear_lod();
                 }
