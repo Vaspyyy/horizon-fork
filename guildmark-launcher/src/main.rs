@@ -1,4 +1,4 @@
-//! Guildmark Launcher — dark-iron & burnished-gold RPG desktop launcher (`gpui-fast`)
+//! Guildmark Launcher — layered dark-fantasy RPG desktop launcher (`gpui-fast`)
 //! fusing PunyPumpkin (supervised local `127.0.0.1` sidecar) + PunyHorizon (Vulkan client)
 //! + 1-click encrypted Co-Op (`horizon-friends`).
 
@@ -30,7 +30,7 @@ enum Drawer {
     Chronicles,
     NewChronicle,
     Coop,
-    Graphics,
+    Settings,
     Profile,
 }
 
@@ -72,8 +72,8 @@ struct GuildmarkLauncher {
     new_wonders_all: bool,
     join_code: String,
     player_name_buf: String,
-    // Status banner & background worker channel
-    status_line: Option<String>,
+    // Ephemeral toast & error banner (quiet at rest)
+    notice_line: Option<String>,
     error_line: Option<String>,
     joining_coop: bool,
     tx: Sender<BgEvent>,
@@ -93,7 +93,6 @@ impl GuildmarkLauncher {
         let (tx, rx) = mpsc::channel();
         let player_name_buf = store.identity.player_name.clone();
 
-        // Background 100 ms ticker to drain sidecar pre-warm, Co-Op events, and game exit.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(100))
@@ -122,7 +121,7 @@ impl GuildmarkLauncher {
             new_wonders_all: false,
             join_code: String::new(),
             player_name_buf,
-            status_line: None,
+            notice_line: None,
             error_line: None,
             joining_coop: false,
             tx,
@@ -145,16 +144,9 @@ impl GuildmarkLauncher {
                     if self.sidecar_warming.as_deref() == Some(slug.as_str()) {
                         self.sidecar_warming = None;
                     }
-                    let is_current = self
-                        .store
-                        .active()
-                        .is_some_and(|c| c.slug == slug);
+                    let is_current = self.store.active().is_some_and(|c| c.slug == slug);
                     match result {
                         Ok(sc) if is_current => {
-                            self.status_line = Some(format!(
-                                "Sidecar pre-warmed on 127.0.0.1:{} ({} ms · V{})",
-                                sc.port, sc.boot_ms, sc.worldgen_version
-                            ));
                             self.error_line = None;
                             self.sidecar = Some(sc);
                         }
@@ -170,10 +162,13 @@ impl GuildmarkLauncher {
                     self.joining_coop = false;
                     match result {
                         Ok((bridge, target)) => {
-                            let mode = if bridge.direct { "Direct P2P" } else { "Relayed" };
-                            self.status_line = Some(format!(
-                                "Encrypted Co-Op tunnel open ({mode}) — launching PunyHorizon..."
-                            ));
+                            let mode = if bridge.direct {
+                                "Direct"
+                            } else {
+                                "Relayed"
+                            };
+                            self.notice_line =
+                                Some(format!("Joined Co-Op realm ({mode}) — entering..."));
                             self.error_line = None;
                             self.coop_bridge = Some(bridge);
                             self.launch_client_to(&target);
@@ -186,7 +181,6 @@ impl GuildmarkLauncher {
             }
         }
 
-        // Poll Co-Op host snapshot for invite code & connected friends
         if let Some(host) = self.coop_host.as_mut() {
             let snap = host.poll_snapshot();
             let changed = self.coop_snapshot.as_ref().is_none_or(|prev| {
@@ -200,20 +194,18 @@ impl GuildmarkLauncher {
             }
         }
 
-        // Check if active game client exited so we restore menu music cleanly
         if let Some(child) = self.game_child.as_mut()
             && !matches!(child.try_wait(), Ok(None))
         {
             self.game_child = None;
             self.coop_bridge = None;
-            self.status_line = Some("Returned from realm. Sidecar standing by.".to_owned());
+            self.notice_line = None;
             if self.store.settings.music_enabled {
                 self.audio.set_music(true);
             }
             dirty = true;
         }
 
-        // Verify sidecar is still alive
         if let Some(sc) = self.sidecar.as_mut()
             && !sc.is_alive()
         {
@@ -221,7 +213,6 @@ impl GuildmarkLauncher {
             if self.coop_host.is_some() {
                 self.stop_coop_host();
             }
-            self.status_line = Some("Sidecar stopped.".to_owned());
             dirty = true;
         }
 
@@ -249,7 +240,6 @@ impl GuildmarkLauncher {
         let slug = meta.slug.clone();
         let tx = self.tx.clone();
         self.sidecar_warming = Some(slug.clone());
-        self.status_line = Some(format!("Pre-warming {} sidecar...", meta.name));
 
         let _ = std::thread::Builder::new()
             .name("guildmark-sidecar-prewarm".into())
@@ -276,10 +266,6 @@ impl GuildmarkLauncher {
         let dir = self.store.chronicle_dir(&meta.slug);
         let sc = sidecar::spawn_sidecar(&dir, &meta, &self.store.settings)?;
         let port = sc.port;
-        self.status_line = Some(format!(
-            "Sidecar ready on 127.0.0.1:{port} ({} ms)",
-            sc.boot_ms
-        ));
         self.sidecar = Some(sc);
         Ok(port)
     }
@@ -313,10 +299,14 @@ impl GuildmarkLauncher {
     fn action_continue(&mut self, cx: &mut Context<Self>) {
         self.audio.play_ui("seal1");
         self.error_line = None;
+        let name = self
+            .store
+            .active()
+            .map_or_else(|| "realm".to_owned(), |c| c.name.clone());
         match self.ensure_sidecar_for_active() {
             Ok(port) => {
                 let target = format!("127.0.0.1:{port}");
-                self.status_line = Some(format!("Entering realm on {target}..."));
+                self.notice_line = Some(format!("Entering {name}..."));
                 self.launch_client_to(&target);
             }
             Err(err) => {
@@ -336,10 +326,7 @@ impl GuildmarkLauncher {
             wonders,
         );
         self.new_seed = format!("{}", epoch_seed().wrapping_add(17));
-        self.status_line = Some(format!(
-            "Forged Chronicle '{}' (Seed {}) — entering...",
-            meta.name, meta.seed
-        ));
+        self.notice_line = Some(format!("Forged '{}' — entering...", meta.name));
         self.action_continue(cx);
     }
 
@@ -354,9 +341,7 @@ impl GuildmarkLauncher {
                         let snap = host.poll_snapshot();
                         self.coop_snapshot = Some(snap);
                         self.coop_host = Some(host);
-                        self.status_line = Some(
-                            "Encrypted Co-Op Host active — generating invite code...".to_owned(),
-                        );
+                        self.notice_line = Some("Co-Op lantern lit — minting invite...".to_owned());
                     }
                     Err(err) => self.error_line = Some(err),
                 }
@@ -379,14 +364,14 @@ impl GuildmarkLauncher {
         }
         let code = self.join_code.trim().to_owned();
         if code.is_empty() {
-            self.error_line = Some("Paste or type your friend's Co-Op invite code first.".to_owned());
+            self.error_line = Some("Paste or enter a friend's invite code first.".to_owned());
             cx.notify();
             return;
         }
         self.audio.play_ui("seal1");
         self.joining_coop = true;
         self.error_line = None;
-        self.status_line = Some("Establishing encrypted SPAKE2 Co-Op tunnel...".to_owned());
+        self.notice_line = Some("Connecting to friend's realm...".to_owned());
         let tx = self.tx.clone();
         let _ = std::thread::Builder::new()
             .name("guildmark-coop-join".into())
@@ -421,8 +406,7 @@ impl GuildmarkLauncher {
                 .and_then(|c| c.text())
                 .or_else(|| coop::read_from_clipboard().ok());
             if let Some(text) = pasted {
-                let clean = text.trim();
-                self.active_buffer_mut().push_str(clean);
+                self.active_buffer_mut().push_str(text.trim());
                 self.sync_active_buffer();
                 cx.notify();
             }
@@ -497,156 +481,96 @@ impl GuildmarkLauncher {
         cx.notify();
     }
 
-    fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let art = theme::art();
-        let active = self.store.active();
-        let title_str: SharedString = active
-            .map_or_else(|| "No Chronicle".to_owned(), |c| c.name.clone())
-            .into();
-        let meta_str: SharedString = active
-            .map_or_else(
-                || "Create a Chronicle to begin".to_owned(),
-                |c| {
-                    format!(
-                        "Seed {}  ·  V{}  ·  {}  ·  Era {}",
-                        c.seed, c.worldgen_version, c.spawn_region, c.world_era
-                    )
-                },
-            )
-            .into();
-
-        let (pill_label, pill_fg, pill_bg) = if self.game_child.is_some() {
-            ("IN REALM", theme::wardfire_blue(), theme::iron_well())
-        } else if let Some(sc) = self.sidecar.as_ref() {
-            (
-                if sc.boot_ms < 500 {
-                    "SIDECAR WARM"
-                } else {
-                    "SIDECAR READY"
-                },
-                theme::emerald(),
-                theme::emerald_fill(),
-            )
-        } else if self.sidecar_warming.is_some() {
-            ("WARMING...", theme::ember_glow(), theme::iron_well())
-        } else {
-            ("COLD START", theme::pewter(), theme::iron_well())
-        };
-
+    /// Minimal unified dark-obsidian & tarnished-bronze utility strip floating top-right
+    /// (zero floating rectangular web chips or full-width navbar).
+    fn render_corner_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .w_full()
-            .px(px(28.0))
-            .py(px(16.0))
-            .bg(theme::scrim_soft())
-            .border_b_1()
-            .border_color(theme::gold_subtle())
+            .absolute()
+            .top(px(18.0))
+            .right(px(24.0))
+            .bg(theme::obsidian_glass())
+            .border_1()
+            .border_color(theme::gold_hairline())
+            .px(px(4.0))
+            .py(px(3.0))
             .flex()
             .items_center()
-            .justify_between()
-            .child(
-                // Left: Real transparent-alpha Guild Crest + Active Chronicle Plaque
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.0))
-                    .child(
-                        img(art.guild_crest.clone())
-                            .w(px(46.0))
-                            .h(px(50.0))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(17.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(theme::parchment())
-                                            .child(title_str),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(9.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
-                                            .bg(pill_bg)
-                                            .border_1()
-                                            .border_color(pill_fg)
-                                            .text_size(px(10.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pill_fg)
-                                            .child(pill_label),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(theme::pewter())
-                                    .child(meta_str),
-                            ),
-                    ),
-            )
-            .child(
-                // Right: Forged-iron utility nav pills
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(self.top_pill(
-                        "nav-chronicles",
-                        "Chronicles",
-                        self.drawer == Drawer::Chronicles,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.toggle_drawer(Drawer::Chronicles, cx);
-                        }),
-                    ))
-                    .child(self.top_pill(
-                        "nav-graphics",
-                        &format!("LOD {}ch", self.store.settings.lod_distance),
-                        self.drawer == Drawer::Graphics,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.toggle_drawer(Drawer::Graphics, cx);
-                        }),
-                    ))
-                    .child(self.top_pill(
-                        "nav-music",
-                        if self.store.settings.music_enabled {
-                            "Music: On"
-                        } else {
-                            "Music: Off"
-                        },
-                        false,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.audio.play_ui("hover1");
-                            this.store.settings.music_enabled = !this.store.settings.music_enabled;
-                            this.store.save_settings();
-                            if this.game_child.is_none() {
-                                this.audio.set_music(this.store.settings.music_enabled);
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    .child(self.top_pill(
-                        "nav-profile",
-                        &self.store.identity.player_name,
-                        self.drawer == Drawer::Profile,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.toggle_drawer(Drawer::Profile, cx);
-                        }),
-                    )),
-            )
+            .child(self.corner_strip_item(
+                "util-chronicles",
+                "CHRONICLES",
+                self.drawer == Drawer::Chronicles,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_drawer(Drawer::Chronicles, cx);
+                }),
+            ))
+            .child(div().w(px(1.0)).h(px(14.0)).bg(theme::gold_hairline()))
+            .child(self.corner_strip_item(
+                "util-settings",
+                "SETTINGS",
+                self.drawer == Drawer::Settings,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_drawer(Drawer::Settings, cx);
+                }),
+            ))
+            .child(div().w(px(1.0)).h(px(14.0)).bg(theme::gold_hairline()))
+            .child(self.corner_strip_item(
+                "util-music",
+                if self.store.settings.music_enabled {
+                    "AUDIO"
+                } else {
+                    "MUTED"
+                },
+                !self.store.settings.music_enabled,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.audio.play_ui("hover1");
+                    this.store.settings.music_enabled = !this.store.settings.music_enabled;
+                    this.store.save_settings();
+                    if this.game_child.is_none() {
+                        this.audio.set_music(this.store.settings.music_enabled);
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(div().w(px(1.0)).h(px(14.0)).bg(theme::gold_hairline()))
+            .child(self.corner_strip_item(
+                "util-profile",
+                &self.store.identity.player_name.to_uppercase(),
+                self.drawer == Drawer::Profile,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_drawer(Drawer::Profile, cx);
+                }),
+            ))
             .into_any_element()
     }
 
-    fn top_pill(
+    fn corner_strip_item(
+        &self,
+        id: &'static str,
+        label: &str,
+        highlighted: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let label: SharedString = label.to_owned().into();
+        div()
+            .id(id)
+            .px(px(12.0))
+            .py(px(5.0))
+            .font_family(theme::FONT_DISPLAY)
+            .text_size(px(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(if highlighted {
+                theme::gold_bright()
+            } else {
+                theme::parchment_light()
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::hover_slate_wash()).text_color(theme::gold_bright()))
+            .on_click(on_click)
+            .child(label)
+            .into_any_element()
+    }
+
+    fn corner_btn(
         &self,
         id: &'static str,
         label: &str,
@@ -656,119 +580,521 @@ impl GuildmarkLauncher {
         let label: SharedString = label.to_owned().into();
         div()
             .id(id)
-            .px(px(14.0))
-            .py(px(7.0))
-            .rounded(px(6.0))
+            .px(px(12.0))
+            .py(px(6.0))
             .bg(if active {
-                theme::iron_hover()
+                theme::obsidian_hover()
             } else {
-                theme::iron_panel()
+                theme::obsidian_glass()
             })
             .border_1()
             .border_color(if active {
-                theme::gold_bright()
+                theme::gold_border()
             } else {
-                theme::gold_subtle()
+                theme::gold_hairline()
             })
-            .text_size(px(12.5))
+            .font_family(theme::FONT_UI)
+            .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if active {
                 theme::gold_bright()
             } else {
-                theme::parchment()
+                theme::parchment_light()
             })
             .cursor_pointer()
-            .hover(|s| s.bg(theme::iron_hover()).border_color(theme::gold_border()))
+            .hover(|s| s.bg(theme::obsidian_hover()).border_color(theme::gold_border()))
             .on_click(on_click)
             .child(label)
             .into_any_element()
     }
 
-    fn render_hero_brand(&self) -> AnyElement {
+    /// Asymmetric left-rail Guild Charter banner with separated raster layers:
+    /// `charter_banner.png` -> `logo.png` -> `parchment_card.png` + `crest_emblem.png`
+    /// -> `btn_continue_plaque.png` + `wax_seal.png` -> `btn_secondary_plaque.png` × 2.
+    fn render_charter_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let art = theme::art();
+
         div()
-            .px(px(42.0))
-            .pt(px(28.0))
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(px(8.0))
+            .absolute()
+            .left(px(34.0))
+            .top(px(0.0))
+            .w(px(366.0))
+            .h(px(724.0))
+            // Layer 1A: Separate dark matte woven swallowtail banner PNG
             .child(
-                // Real burnished-gold GUILDMARK title wordmark PNG!
-                img(art.logo.clone())
-                    .w(px(430.0))
-                    .h(px(128.0))
-                    .object_fit(ObjectFit::Contain),
+                img(art.charter_banner.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
             )
+            // Layer 1B: Charter contents nested cleanly inside the bronze trim
             .child(
                 div()
-                    .px(px(12.0))
-                    .py(px(4.0))
-                    .rounded(px(4.0))
-                    .bg(theme::scrim_soft())
-                    .border_1()
-                    .border_color(theme::gold_subtle())
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::gold_bright())
-                    .child("SOLO & ENCRYPTED CO-OP RPG  ·  PUNYPUMPKIN + PUNYHORIZON"),
+                    .relative()
+                    .size_full()
+                    .px(px(24.0))
+                    .pt(px(26.0))
+                    .pb(px(72.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(13.0))
+                    // 1. Guildmark burnished-gold wordmark + quiet display serif subtitle
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                img(art.logo.clone())
+                                    .w(px(286.0))
+                                    .h(px(62.0))
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme::FONT_DISPLAY)
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::gold_muted())
+                                    .child("A  G U I L D  R P G   ·   S O L O  &  C O - O P"),
+                            ),
+                    )
+                    // 2. Diegetic antique parchment Chronicle folio + region heraldry crest
+                    .child(self.render_parchment_folio(cx))
+                    // 3. Sculpted crimson primary CONTINUE plaque with proud stamped wax seal
+                    .child(self.render_continue_plaque(cx))
+                    // 4. Two quieter forged-iron secondary action plaques
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(self.render_secondary_plaque(
+                                "cta-new-chronicle",
+                                "NEW CHRONICLE",
+                                false,
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_drawer(Drawer::NewChronicle, cx);
+                                }),
+                            ))
+                            .child(self.render_secondary_plaque(
+                                "cta-coop",
+                                if self.coop_host.is_some() {
+                                    "CO-OP LIVE"
+                                } else {
+                                    "CO-OP REALM"
+                                },
+                                self.coop_host.is_some(),
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_drawer(Drawer::Coop, cx);
+                                }),
+                            )),
+                    )
+                    // 5. Ephemeral notice or error whisper (completely invisible during calm idle)
+                    .when_some(self.error_line.as_ref(), |el, err| {
+                        el.child(
+                            div()
+                                .px(px(10.0))
+                                .font_family(theme::FONT_UI)
+                                .text_size(px(11.0))
+                                .text_color(theme::crimson_text())
+                                .child(SharedString::from(err.clone())),
+                        )
+                    })
+                    .when(self.error_line.is_none(), |el| {
+                        el.when_some(self.notice_line.as_ref(), |el, msg| {
+                            el.child(
+                                div()
+                                    .px(px(10.0))
+                                    .font_family(theme::FONT_SERIF)
+                                    .text_size(px(11.5))
+                                    .text_color(theme::gold_bright())
+                                    .child(SharedString::from(msg.clone())),
+                            )
+                        })
+                    }),
             )
             .into_any_element()
     }
 
-    fn render_coop_live_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_parchment_folio(&self, cx: &mut Context<Self>) -> AnyElement {
+        let art = theme::art();
+        let active = self.store.active();
+
+        let title: SharedString = active
+            .map_or_else(|| "Uncharted Realm".to_owned(), |c| c.name.clone())
+            .into();
+        let region: SharedString = active
+            .map_or_else(|| "Heartland".to_owned(), |c| c.spawn_region.clone())
+            .into();
+        let era: SharedString = active
+            .map_or("Era I — The First Watch", ChronicleMeta::era_title)
+            .into();
+        let lore: SharedString = active
+            .map_or(
+                "Rolling river vales and ancient wardfires watching over the eastern road.",
+                ChronicleMeta::region_lore,
+            )
+            .into();
+
+        let (party_label, party_live) = if let Some(snap) = self.coop_snapshot.as_ref() {
+            (
+                SharedString::from(format!("Co-Op Live · {} online", snap.guest_sessions + 1)),
+                true,
+            )
+        } else {
+            let gm = active.map_or("Creative", |c| c.gamemode.as_str());
+            (SharedString::from(format!("Solo · {gm}")), false)
+        };
+
+        div()
+            .id("parchment-chronicle-folio")
+            .relative()
+            .w(px(312.0))
+            .h(px(200.0))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_drawer(Drawer::Chronicles, cx);
+            }))
+            // Separate deckled antique parchment PNG layer
+            .child(
+                img(art.parchment_card.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            )
+            // Folio typography in warm dark sepia ink
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .px(px(18.0))
+                    .py(px(15.0))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(12.0))
+                            // Separate transparent heraldry crest PNG
+                            .child(
+                                img(art.crest_emblem.clone())
+                                    .w(px(62.0))
+                                    .h(px(81.0))
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .font_family(theme::FONT_UI)
+                                                    .text_size(px(9.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(theme::ink_muted())
+                                                    .child("CHRONICLE"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(theme::FONT_UI)
+                                                    .text_size(px(9.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme::ink_crimson())
+                                                    .child("Switch ›"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(theme::FONT_DISPLAY)
+                                            .text_size(px(16.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(theme::ink_dark())
+                                            .child(title),
+                                    )
+                                    .child(div().w_full().h(px(1.0)).my(px(2.0)).bg(theme::ink_rule()))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .font_family(theme::FONT_UI)
+                                                    .text_size(px(9.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(theme::ink_muted())
+                                                    .child("REGION"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(theme::FONT_SERIF)
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme::ink_dark())
+                                                    .child(region),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(theme::FONT_SERIF)
+                                            .text_size(px(11.0))
+                                            .text_color(theme::ink_body())
+                                            .child(era),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(theme::FONT_UI)
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if party_live {
+                                                theme::ink_crimson()
+                                            } else {
+                                                theme::ink_muted()
+                                            })
+                                            .child(party_label),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt(px(6.0))
+                            .border_t_1()
+                            .border_color(theme::ink_rule())
+                            .font_family(theme::FONT_SERIF)
+                            .italic()
+                            .text_size(px(10.5))
+                            .text_color(theme::ink_muted())
+                            .child(lore),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_continue_plaque(&self, cx: &mut Context<Self>) -> AnyElement {
+        let art = theme::art();
+        let label = if self.game_child.is_some() {
+            "IN REALM"
+        } else {
+            "C O N T I N U E"
+        };
+
+        div()
+            .id("cta-continue")
+            .relative()
+            .w(px(316.0))
+            .h(px(76.0))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.action_continue(cx);
+            }))
+            // Separate oxblood leather & chamfered bronze primary button plaque PNG
+            .child(
+                img(art.btn_continue.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            )
+            // Subtle inner ember hover wash strictly within the inner leather recess
+            .child(
+                div()
+                    .absolute()
+                    .left(px(34.0))
+                    .right(px(34.0))
+                    .top(px(15.0))
+                    .bottom(px(15.0))
+                    .hover(|s| s.bg(theme::hover_warm_wash())),
+            )
+            // Engraved display serif label centered cleanly to the right of the wax seal
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .pl(px(34.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(theme::FONT_DISPLAY)
+                    .text_size(px(20.0))
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .text_color(theme::parchment_light())
+                    .hover(|s| s.text_color(theme::gold_bright()))
+                    .child(label),
+            )
+            // Separate sculpted crimson wax seal PNG floating slightly proud over the left bezel
+            .child(
+                img(art.wax_seal.clone())
+                    .absolute()
+                    .left(px(-6.0))
+                    .top(px(1.0))
+                    .w(px(72.0))
+                    .h(px(74.0))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .into_any_element()
+    }
+
+    fn render_secondary_plaque(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        ember_active: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let art = theme::art();
+
+        div()
+            .id(id)
+            .relative()
+            .w(px(252.0))
+            .h(px(58.0))
+            .cursor_pointer()
+            .on_click(on_click)
+            // Separate forged charcoal-iron & gunmetal secondary button plaque PNG
+            .child(
+                img(art.btn_secondary.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            )
+            // Quiet inner hover tint
+            .child(
+                div()
+                    .absolute()
+                    .left(px(18.0))
+                    .right(px(18.0))
+                    .top(px(10.0))
+                    .bottom(px(10.0))
+                    .hover(|s| s.bg(theme::hover_slate_wash())),
+            )
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .when(ember_active, |el| {
+                        el.child(
+                            div()
+                                .w(px(7.0))
+                                .h(px(7.0))
+                                .rounded(px(4.0))
+                                .bg(theme::ember_glow()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .font_family(theme::FONT_DISPLAY)
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if ember_active {
+                                theme::gold_bright()
+                            } else {
+                                theme::parchment_light()
+                            })
+                            .hover(|s| s.text_color(theme::gold_bright()))
+                            .child(label),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Quiet floating bottom-right Co-Op lantern badge (rendered ONLY while Co-Op hosting is live).
+    fn render_coop_lantern_badge(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let snap = self.coop_snapshot.as_ref()?;
         let code_display: SharedString = snap
             .invite_code
-            .clone()
-            .unwrap_or_else(|| "Discovering endpoints...".to_owned())
+            .as_ref()
+            .map_or_else(
+                || "Opening Co-Op lantern...".to_owned(),
+                |c| {
+                    if c.len() > 34 {
+                        format!("{}…{}", &c[..18], &c[c.len() - 10..])
+                    } else {
+                        c.clone()
+                    }
+                },
+            )
             .into();
-        let summary: SharedString = format!(
-            "{}  ·  {} guest(s) connected",
-            snap.reach_summary, snap.guest_sessions
-        )
-        .into();
+        let guests: SharedString = format!("{} friend(s) connected", snap.guest_sessions).into();
         let copy_code = snap.invite_code.clone();
 
         Some(
             div()
-                .mx(px(36.0))
-                .mb(px(12.0))
-                .px(px(18.0))
-                .py(px(12.0))
-                .rounded(px(8.0))
-                .bg(theme::iron_panel())
+                .absolute()
+                .bottom(px(22.0))
+                .right(px(24.0))
+                .w(px(330.0))
+                .p(px(14.0))
+                .bg(theme::obsidian_drawer())
                 .border_1()
                 .border_color(theme::gold_border())
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(16.0))
+                .flex_col()
+                .gap(px(8.0))
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(px(3.0))
+                        .items_center()
+                        .justify_between()
                         .child(
                             div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme::ember_glow())
-                                .child("ENCRYPTED CO-OP REALM LIVE (SPAKE2 + CHACHA20)"),
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(
+                                    div()
+                                        .w(px(7.0))
+                                        .h(px(7.0))
+                                        .rounded(px(4.0))
+                                        .bg(theme::ember_glow()),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(theme::FONT_DISPLAY)
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme::gold_bright())
+                                        .child("CO-OP REALM LIVE"),
+                                ),
                         )
                         .child(
                             div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme::parchment())
-                                .child(code_display),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
+                                .font_family(theme::FONT_UI)
+                                .text_size(px(10.5))
                                 .text_color(theme::pewter())
-                                .child(summary),
+                                .child(guests),
                         ),
+                )
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .bg(theme::obsidian_well())
+                        .border_1()
+                        .border_color(theme::gold_hairline())
+                        .font_family(theme::FONT_UI)
+                        .text_size(px(11.5))
+                        .text_color(theme::parchment_light())
+                        .child(code_display),
                 )
                 .child(
                     div()
@@ -776,28 +1102,27 @@ impl GuildmarkLauncher {
                         .items_center()
                         .gap(px(8.0))
                         .when_some(copy_code, |el, code| {
-                            el.child(self.top_pill(
-                                "banner-copy-code",
+                            el.child(self.corner_btn(
+                                "lantern-copy-code",
                                 "Copy Invite",
                                 true,
                                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.audio.play_ui("select1");
                                     cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
                                     let _ = coop::copy_to_clipboard(&code);
-                                    this.status_line =
-                                        Some("Encrypted Co-Op invite copied to clipboard!".to_owned());
+                                    this.notice_line = Some("Invite code copied.".to_owned());
                                     cx.notify();
                                 }),
                             ))
                         })
-                        .child(self.top_pill(
-                            "banner-stop-coop",
-                            "Stop Host",
+                        .child(self.corner_btn(
+                            "lantern-stop-coop",
+                            "End Host",
                             false,
                             cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.audio.play_ui("close1");
                                 this.stop_coop_host();
-                                this.status_line = Some("Co-Op hosting closed.".to_owned());
+                                this.notice_line = None;
                                 cx.notify();
                             }),
                         )),
@@ -806,186 +1131,16 @@ impl GuildmarkLauncher {
         )
     }
 
-    fn render_iron_cta(
-        &self,
-        id: &'static str,
-        title: &str,
-        subtitle: &str,
-        primary: bool,
-        width: f32,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> AnyElement {
-        let art = theme::art();
-        let title: SharedString = title.to_owned().into();
-        let subtitle: SharedString = subtitle.to_owned().into();
-
-        div()
-            .id(id)
-            .relative()
-            .overflow_hidden()
-            .w(px(width))
-            .h(px(74.0))
-            .rounded(px(8.0))
-            .border_2()
-            .border_color(if primary {
-                theme::gold_border()
-            } else {
-                theme::gold_subtle()
-            })
-            .cursor_pointer()
-            .hover(|s| s.border_color(theme::gold_bright()))
-            .on_click(on_click)
-            // Real hammered wrought-iron texture plate beneath button copy!
-            .child(
-                img(art.iron_plate.clone())
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
-            // Subtle warm ember or dark-iron atmospheric glaze over plate
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(if primary {
-                        theme::ember_wash()
-                    } else {
-                        theme::scrim_soft()
-                    }),
-            )
-            // Crisp button label & subcaption
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .px(px(22.0))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(3.0))
-                    .child(
-                        div()
-                            .text_size(px(if primary { 19.0 } else { 15.5 }))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .text_color(if primary {
-                                theme::gold_bright()
-                            } else {
-                                theme::parchment()
-                            })
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme::parchment())
-                            .child(subtitle),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_bottom_dock(&self, cx: &mut Context<Self>) -> AnyElement {
-        let active_name = self
-            .store
-            .active()
-            .map_or("Chronicle", |c| c.name.as_str());
-        let continue_sub = if self.sidecar.is_some() {
-            format!("{active_name}  ·  Instant Launch")
-        } else {
-            format!("{active_name}  ·  1-Click Sidecar")
-        };
-
-        div()
-            .w_full()
-            .px(px(36.0))
-            .pt(px(18.0))
-            .pb(px(26.0))
-            .bg(theme::scrim_dark())
-            .border_t_1()
-            .border_color(theme::gold_subtle())
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(12.0))
-            .when_some(self.error_line.as_ref(), |el, err| {
-                el.child(
-                    div()
-                        .px(px(14.0))
-                        .py(px(6.0))
-                        .rounded(px(6.0))
-                        .bg(theme::iron_well())
-                        .border_1()
-                        .border_color(theme::crimson())
-                        .text_size(px(12.0))
-                        .text_color(theme::crimson())
-                        .child(SharedString::from(err.clone())),
-                )
-            })
-            .when_some(self.status_line.as_ref(), |el, msg| {
-                el.child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme::pewter())
-                        .child(SharedString::from(msg.clone())),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(18.0))
-                    .child(self.render_iron_cta(
-                        "cta-continue",
-                        "CONTINUE",
-                        &continue_sub,
-                        true,
-                        340.0,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.action_continue(cx);
-                        }),
-                    ))
-                    .child(self.render_iron_cta(
-                        "cta-new-chronicle",
-                        "NEW CHRONICLE",
-                        "Forge V2 World & Seed",
-                        false,
-                        230.0,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.toggle_drawer(Drawer::NewChronicle, cx);
-                        }),
-                    ))
-                    .child(self.render_iron_cta(
-                        "cta-coop",
-                        if self.coop_host.is_some() {
-                            "CO-OP LIVE"
-                        } else {
-                            "CO-OP / HOST"
-                        },
-                        "1-Click Encrypted Invite",
-                        false,
-                        230.0,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.toggle_drawer(Drawer::Coop, cx);
-                        }),
-                    )),
-            )
-            .into_any_element()
-    }
-
     fn render_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.drawer == Drawer::None {
             return None;
         }
-        let art = theme::art();
         let (title, body) = match self.drawer {
             Drawer::Chronicles => ("CHRONICLES", self.drawer_chronicles(cx)),
-            Drawer::NewChronicle => ("FORGE NEW CHRONICLE", self.drawer_new_chronicle(cx)),
-            Drawer::Coop => ("ENCRYPTED CO-OP", self.drawer_coop(cx)),
-            Drawer::Graphics => ("GRAPHICS & AUDIO", self.drawer_graphics(cx)),
-            Drawer::Profile => ("ADVENTURER PROFILE", self.drawer_profile(cx)),
+            Drawer::NewChronicle => ("NEW CHRONICLE", self.drawer_new_chronicle(cx)),
+            Drawer::Coop => ("CO-OP REALM", self.drawer_coop(cx)),
+            Drawer::Settings => ("SETTINGS & REALM", self.drawer_settings(cx)),
+            Drawer::Profile => ("ADVENTURER", self.drawer_profile(cx)),
             Drawer::None => return None,
         };
 
@@ -998,58 +1153,44 @@ impl GuildmarkLauncher {
                 .justify_end()
                 .child(
                     div()
-                        .relative()
-                        .overflow_hidden()
-                        .w(px(430.0))
+                        .w(px(436.0))
                         .h_full()
+                        .bg(theme::obsidian_drawer())
                         .border_l_2()
                         .border_color(theme::gold_border())
-                        // Forged wrought-iron plate raster texture behind drawer
-                        .child(
-                            img(art.iron_plate.clone())
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Cover),
-                        )
-                        .child(div().absolute().inset_0().bg(theme::iron_panel()))
+                        .p(px(26.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(18.0))
                         .child(
                             div()
-                                .relative()
-                                .size_full()
-                                .p(px(24.0))
                                 .flex()
-                                .flex_col()
-                                .gap(px(16.0))
+                                .items_center()
+                                .justify_between()
+                                .pb(px(12.0))
+                                .border_b_1()
+                                .border_color(theme::gold_hairline())
                                 .child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .pb(px(12.0))
-                                        .border_b_1()
-                                        .border_color(theme::gold_subtle())
-                                        .child(
-                                            div()
-                                                .text_size(px(16.0))
-                                                .font_weight(FontWeight::EXTRA_BOLD)
-                                                .text_color(theme::gold_bright())
-                                                .child(title),
-                                        )
-                                        .child(self.top_pill(
-                                            "drawer-close",
-                                            "Close [Esc]",
-                                            false,
-                                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                                this.audio.play_ui("close1");
-                                                this.drawer = Drawer::None;
-                                                this.active_field = TextField::None;
-                                                cx.notify();
-                                            }),
-                                        )),
+                                        .font_family(theme::FONT_DISPLAY)
+                                        .text_size(px(17.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme::gold_bright())
+                                        .child(title),
                                 )
-                                .child(body),
-                        ),
+                                .child(self.corner_btn(
+                                    "drawer-close",
+                                    "Close",
+                                    false,
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.audio.play_ui("close1");
+                                        this.drawer = Drawer::None;
+                                        this.active_field = TextField::None;
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .child(body),
                 )
                 .into_any_element(),
         )
@@ -1083,9 +1224,10 @@ impl GuildmarkLauncher {
             .gap(px(5.0))
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::gold_bright())
+                    .font_family(theme::FONT_UI)
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme::gold_muted())
                     .child(label),
             )
             .child(
@@ -1094,19 +1236,19 @@ impl GuildmarkLauncher {
                     .w_full()
                     .px(px(12.0))
                     .py(px(9.0))
-                    .rounded(px(6.0))
-                    .bg(theme::iron_well())
+                    .bg(theme::obsidian_well())
                     .border_1()
                     .border_color(if focused {
                         theme::gold_bright()
                     } else {
-                        theme::gold_subtle()
+                        theme::gold_hairline()
                     })
+                    .font_family(theme::FONT_UI)
                     .text_size(px(13.0))
                     .text_color(if value.is_empty() && !focused {
                         theme::pewter()
                     } else {
-                        theme::parchment()
+                        theme::parchment_light()
                     })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1129,7 +1271,15 @@ impl GuildmarkLauncher {
             let slug_remake = meta.slug.clone();
             let card_id: SharedString = format!("chronicle-card-{idx}").into();
             let remake_id: SharedString = format!("chronicle-remake-{idx}").into();
-            list = list.child(self.chronicle_card(meta, is_active, card_id, remake_id, slug, slug_remake, cx));
+            list = list.child(self.chronicle_card(
+                meta,
+                is_active,
+                card_id,
+                remake_id,
+                slug,
+                slug_remake,
+                cx,
+            ));
         }
 
         div()
@@ -1137,7 +1287,7 @@ impl GuildmarkLauncher {
             .flex_col()
             .gap(px(14.0))
             .child(list)
-            .child(self.top_pill(
+            .child(self.corner_btn(
                 "chronicles-new-btn",
                 "+ Forge New Chronicle",
                 true,
@@ -1163,25 +1313,29 @@ impl GuildmarkLauncher {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title: SharedString = meta.name.clone().into();
-        let info: SharedString = format!(
-            "Seed {}  ·  V{}  ·  {}  ·  {}",
-            meta.seed, meta.worldgen_version, meta.spawn_region, meta.gamemode
+        let primary_meta: SharedString = format!(
+            "{}  ·  {}  ·  {}",
+            meta.spawn_region,
+            meta.gamemode,
+            meta.last_played_label()
         )
         .into();
+        let tech_meta: SharedString =
+            format!("Seed {}  ·  Worldgen V{}", meta.seed, meta.worldgen_version).into();
+
         div()
             .id(card_id)
-            .p(px(12.0))
-            .rounded(px(7.0))
+            .p(px(13.0))
             .bg(if is_active {
-                theme::iron_hover()
+                theme::obsidian_hover()
             } else {
-                theme::iron_well()
+                theme::obsidian_well()
             })
             .border_1()
             .border_color(if is_active {
-                theme::gold_bright()
+                theme::gold_border()
             } else {
-                theme::gold_subtle()
+                theme::gold_hairline()
             })
             .cursor_pointer()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1203,34 +1357,46 @@ impl GuildmarkLauncher {
                     .gap(px(3.0))
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .font_family(theme::FONT_DISPLAY)
+                            .text_size(px(14.5))
                             .font_weight(FontWeight::BOLD)
                             .text_color(if is_active {
                                 theme::gold_bright()
                             } else {
-                                theme::parchment()
+                                theme::parchment_light()
                             })
                             .child(title),
                     )
                     .child(
                         div()
+                            .font_family(theme::FONT_SERIF)
                             .text_size(px(11.5))
+                            .text_color(theme::parchment_light())
+                            .child(primary_meta),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(10.5))
                             .text_color(theme::pewter())
-                            .child(info),
+                            .child(tech_meta),
                     ),
             )
             .child(
                 div()
                     .id(remake_id)
-                    .px(px(9.0))
+                    .px(px(10.0))
                     .py(px(5.0))
-                    .rounded(px(5.0))
-                    .bg(theme::iron_panel())
+                    .bg(theme::obsidian())
                     .border_1()
-                    .border_color(theme::gold_subtle())
-                    .text_size(px(11.0))
+                    .border_color(theme::gold_hairline())
+                    .font_family(theme::FONT_UI)
+                    .text_size(px(10.5))
                     .text_color(theme::pewter())
-                    .hover(|s| s.border_color(theme::ember_glow()).text_color(theme::ember_glow()))
+                    .hover(|s| {
+                        s.border_color(theme::ember_glow())
+                            .text_color(theme::ember_glow())
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.audio.play_ui("select1");
                         if let Some(old) = this.sidecar.take() {
@@ -1238,10 +1404,8 @@ impl GuildmarkLauncher {
                             old.stop();
                         }
                         this.store.remake_chronicle(&slug_remake);
-                        this.status_line = Some(
-                            "Terrain & LOD cache cleared (same seed kept — fresh V2 generation on launch)."
-                                .to_owned(),
-                        );
+                        this.notice_line =
+                            Some("Terrain & LOD cache reset (same seed preserved).".to_owned());
                         if this.store.settings.prewarm_sidecar {
                             this.start_prewarm_active();
                         }
@@ -1253,10 +1417,11 @@ impl GuildmarkLauncher {
     }
 
     fn drawer_new_chronicle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let art = theme::art();
         div()
             .flex()
             .flex_col()
-            .gap(px(14.0))
+            .gap(px(15.0))
             .child(self.text_input_box(
                 "input-new-name",
                 "CHRONICLE NAME",
@@ -1272,15 +1437,15 @@ impl GuildmarkLauncher {
                     .gap(px(8.0))
                     .child(div().flex_1().child(self.text_input_box(
                         "input-new-seed",
-                        "WORLD SEED (GUILDMARK V2)",
+                        "WORLD SEED",
                         &self.new_seed,
                         "Numeric or text seed",
                         TextField::NewSeed,
                         cx,
                     )))
-                    .child(self.top_pill(
+                    .child(self.corner_btn(
                         "btn-rand-seed",
-                        "Random",
+                        "Randomize",
                         false,
                         cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.audio.play_ui("hover1");
@@ -1296,15 +1461,16 @@ impl GuildmarkLauncher {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .text_color(theme::parchment())
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(12.0))
+                            .text_color(theme::parchment_light())
                             .child("Gamemode"),
                     )
                     .child(
                         div()
                             .flex()
                             .gap(px(8.0))
-                            .child(self.top_pill(
+                            .child(self.corner_btn(
                                 "gm-creative",
                                 "Creative",
                                 self.new_gamemode == "Creative",
@@ -1313,7 +1479,7 @@ impl GuildmarkLauncher {
                                     cx.notify();
                                 }),
                             ))
-                            .child(self.top_pill(
+                            .child(self.corner_btn(
                                 "gm-survival",
                                 "Survival",
                                 self.new_gamemode == "Survival",
@@ -1331,11 +1497,12 @@ impl GuildmarkLauncher {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .text_color(theme::parchment())
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(12.0))
+                            .text_color(theme::parchment_light())
                             .child("Era V Horizon Wonders"),
                     )
-                    .child(self.top_pill(
+                    .child(self.corner_btn(
                         "toggle-wonders",
                         if self.new_wonders_all {
                             "All 5 Built"
@@ -1349,16 +1516,39 @@ impl GuildmarkLauncher {
                         }),
                     )),
             )
-            .child(self.render_iron_cta(
-                "btn-forge-chronicle",
-                "FORGE & ENTER",
-                "Pins V2 snapshot & launches immediately",
-                true,
-                380.0,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.action_create_and_launch(cx);
-                }),
-            ))
+            .child(
+                div()
+                    .id("btn-forge-chronicle")
+                    .relative()
+                    .mt(px(6.0))
+                    .w(px(330.0))
+                    .h(px(74.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.action_create_and_launch(cx);
+                    }))
+                    .child(
+                        img(art.btn_continue.clone())
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Fill),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(theme::FONT_DISPLAY)
+                            .text_size(px(16.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::parchment_light())
+                            .hover(|s| s.text_color(theme::gold_bright()))
+                            .child("FORGE & ENTER"),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -1372,8 +1562,11 @@ impl GuildmarkLauncher {
             .coop_snapshot
             .as_ref()
             .map_or_else(
-                || "Start hosting to mint an encrypted P2P/UPnP/Tailscale invite code.".to_owned(),
-                |s| format!("{} ({} guests)", s.reach_summary, s.guest_sessions),
+                || {
+                    "Light the Co-Op lantern to share your active Chronicle over encrypted peer-to-peer."
+                        .to_owned()
+                },
+                |s| format!("{} ({} friend(s))", s.reach_summary, s.guest_sessions),
             )
             .into();
 
@@ -1384,15 +1577,15 @@ impl GuildmarkLauncher {
             .child(
                 div()
                     .p(px(14.0))
-                    .rounded(px(8.0))
-                    .bg(theme::iron_well())
+                    .bg(theme::obsidian_well())
                     .border_1()
-                    .border_color(theme::gold_subtle())
+                    .border_color(theme::gold_hairline())
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
                     .child(
                         div()
+                            .font_family(theme::FONT_DISPLAY)
                             .text_size(px(13.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::gold_bright())
@@ -1400,7 +1593,8 @@ impl GuildmarkLauncher {
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(11.5))
                             .text_color(theme::pewter())
                             .child(reach_text),
                     )
@@ -1408,13 +1602,12 @@ impl GuildmarkLauncher {
                         el.child(
                             div()
                                 .p(px(10.0))
-                                .rounded(px(6.0))
-                                .bg(theme::iron_base())
+                                .bg(theme::obsidian())
                                 .border_1()
                                 .border_color(theme::gold_border())
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme::parchment())
+                                .font_family(theme::FONT_UI)
+                                .text_size(px(12.0))
+                                .text_color(theme::parchment_light())
                                 .child(SharedString::from(code)),
                         )
                     })
@@ -1423,19 +1616,19 @@ impl GuildmarkLauncher {
                             .flex()
                             .flex_wrap()
                             .gap(px(8.0))
-                            .child(self.top_pill(
+                            .child(self.corner_btn(
                                 "coop-host-toggle",
                                 if host_active {
-                                    "Stop Hosting"
+                                    "End Hosting"
                                 } else {
-                                    "1-Click Host Realm"
+                                    "Host Realm"
                                 },
                                 !host_active,
                                 cx.listener(|this, _: &ClickEvent, _, cx| {
                                     if this.coop_host.is_some() {
                                         this.audio.play_ui("close1");
                                         this.stop_coop_host();
-                                        this.status_line = Some("Co-Op hosting stopped.".to_owned());
+                                        this.notice_line = None;
                                         cx.notify();
                                     } else {
                                         this.action_start_coop_host(cx);
@@ -1443,23 +1636,25 @@ impl GuildmarkLauncher {
                                 }),
                             ))
                             .when_some(invite_code, |el, code| {
-                                el.child(self.top_pill(
+                                el.child(self.corner_btn(
                                     "coop-copy-btn",
-                                    "Copy Code",
+                                    "Copy Invite",
                                     true,
                                     cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.audio.play_ui("select1");
-                                        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            code.clone(),
+                                        ));
                                         let _ = coop::copy_to_clipboard(&code);
-                                        this.status_line = Some("Invite code copied!".to_owned());
+                                        this.notice_line = Some("Invite code copied.".to_owned());
                                         cx.notify();
                                     }),
                                 ))
                             })
                             .when(host_active, |el| {
-                                el.child(self.top_pill(
+                                el.child(self.corner_btn(
                                     "coop-enter-host",
-                                    "Enter As Host",
+                                    "Enter Realm",
                                     false,
                                     cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.action_continue(cx);
@@ -1471,15 +1666,15 @@ impl GuildmarkLauncher {
             .child(
                 div()
                     .p(px(14.0))
-                    .rounded(px(8.0))
-                    .bg(theme::iron_well())
+                    .bg(theme::obsidian_well())
                     .border_1()
-                    .border_color(theme::gold_subtle())
+                    .border_color(theme::gold_hairline())
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
                     .child(
                         div()
+                            .font_family(theme::FONT_DISPLAY)
                             .text_size(px(13.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::gold_bright())
@@ -1487,9 +1682,9 @@ impl GuildmarkLauncher {
                     )
                     .child(self.text_input_box(
                         "input-join-code",
-                        "FRIEND'S INVITE CODE",
+                        "INVITE CODE",
                         &self.join_code,
-                        "Paste Crockford invite code...",
+                        "Paste friend's invite code...",
                         TextField::JoinCode,
                         cx,
                     ))
@@ -1497,9 +1692,9 @@ impl GuildmarkLauncher {
                         div()
                             .flex()
                             .gap(px(8.0))
-                            .child(self.top_pill(
+                            .child(self.corner_btn(
                                 "coop-paste-btn",
-                                "Paste Clipboard",
+                                "Paste",
                                 false,
                                 cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.audio.play_ui("hover1");
@@ -1513,12 +1708,12 @@ impl GuildmarkLauncher {
                                     }
                                 }),
                             ))
-                            .child(self.top_pill(
+                            .child(self.corner_btn(
                                 "coop-join-btn",
                                 if self.joining_coop {
                                     "Connecting..."
                                 } else {
-                                    "Join Encrypted Realm"
+                                    "Join Realm"
                                 },
                                 true,
                                 cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1530,7 +1725,7 @@ impl GuildmarkLauncher {
             .into_any_element()
     }
 
-    fn drawer_graphics(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn drawer_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let lod_choices = [64u32, 128, 256, 384, 512];
         let rd_choices = [12u32, 16, 24, 32];
 
@@ -1543,12 +1738,24 @@ impl GuildmarkLauncher {
                     .id(id)
                     .px(px(12.0))
                     .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(if active { theme::iron_hover() } else { theme::iron_well() })
+                    .bg(if active {
+                        theme::obsidian_hover()
+                    } else {
+                        theme::obsidian_well()
+                    })
                     .border_1()
-                    .border_color(if active { theme::gold_bright() } else { theme::gold_subtle() })
-                    .text_size(px(12.0))
-                    .text_color(if active { theme::gold_bright() } else { theme::parchment() })
+                    .border_color(if active {
+                        theme::gold_border()
+                    } else {
+                        theme::gold_hairline()
+                    })
+                    .font_family(theme::FONT_UI)
+                    .text_size(px(11.5))
+                    .text_color(if active {
+                        theme::gold_bright()
+                    } else {
+                        theme::parchment_light()
+                    })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.audio.play_ui("hover1");
@@ -1569,12 +1776,24 @@ impl GuildmarkLauncher {
                     .id(id)
                     .px(px(12.0))
                     .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(if active { theme::iron_hover() } else { theme::iron_well() })
+                    .bg(if active {
+                        theme::obsidian_hover()
+                    } else {
+                        theme::obsidian_well()
+                    })
                     .border_1()
-                    .border_color(if active { theme::gold_bright() } else { theme::gold_subtle() })
-                    .text_size(px(12.0))
-                    .text_color(if active { theme::gold_bright() } else { theme::parchment() })
+                    .border_color(if active {
+                        theme::gold_border()
+                    } else {
+                        theme::gold_hairline()
+                    })
+                    .font_family(theme::FONT_UI)
+                    .text_size(px(11.5))
+                    .text_color(if active {
+                        theme::gold_bright()
+                    } else {
+                        theme::parchment_light()
+                    })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.audio.play_ui("hover1");
@@ -1585,6 +1804,18 @@ impl GuildmarkLauncher {
                     .child(SharedString::from(format!("{val} ch"))),
             );
         }
+
+        let diag_sidecar: SharedString = if let Some(sc) = self.sidecar.as_ref() {
+            format!(
+                "Pre-warmed on 127.0.0.1:{} ({} ms · V{})",
+                sc.port, sc.boot_ms, sc.worldgen_version
+            )
+        } else if self.sidecar_warming.is_some() {
+            "Warming local server in background...".to_owned()
+        } else {
+            "On-demand local server (starts on Continue)".to_owned()
+        }
+        .into();
 
         div()
             .flex()
@@ -1597,9 +1828,10 @@ impl GuildmarkLauncher {
                     .gap(px(6.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(10.5))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::gold_bright())
+                            .text_color(theme::gold_muted())
                             .child("FAR HORIZON LOD DISTANCE"),
                     )
                     .child(lod_row),
@@ -1611,10 +1843,11 @@ impl GuildmarkLauncher {
                     .gap(px(6.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(10.5))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::gold_bright())
-                            .child("FULL-DETAIL CHUNK RENDER DISTANCE"),
+                            .text_color(theme::gold_muted())
+                            .child("FULL-DETAIL RENDER DISTANCE"),
                     )
                     .child(rd_row),
             )
@@ -1625,11 +1858,12 @@ impl GuildmarkLauncher {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .text_color(theme::parchment())
-                            .child("Pre-warm Sidecar in Background"),
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(12.0))
+                            .text_color(theme::parchment_light())
+                            .child("Pre-warm Realm in Background"),
                     )
-                    .child(self.top_pill(
+                    .child(self.corner_btn(
                         "toggle-prewarm",
                         if self.store.settings.prewarm_sidecar {
                             "Enabled"
@@ -1638,7 +1872,8 @@ impl GuildmarkLauncher {
                         },
                         self.store.settings.prewarm_sidecar,
                         cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.store.settings.prewarm_sidecar = !this.store.settings.prewarm_sidecar;
+                            this.store.settings.prewarm_sidecar =
+                                !this.store.settings.prewarm_sidecar;
                             this.store.save_settings();
                             if this.store.settings.prewarm_sidecar {
                                 this.start_prewarm_active();
@@ -1654,11 +1889,12 @@ impl GuildmarkLauncher {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .text_color(theme::parchment())
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(12.0))
+                            .text_color(theme::parchment_light())
                             .child("Forged UI Sound Effects"),
                     )
-                    .child(self.top_pill(
+                    .child(self.corner_btn(
                         "toggle-sfx",
                         if self.store.settings.sfx_enabled {
                             "Enabled"
@@ -1676,27 +1912,49 @@ impl GuildmarkLauncher {
             )
             .child(
                 div()
-                    .p(px(10.0))
-                    .rounded(px(6.0))
-                    .bg(theme::iron_well())
+                    .p(px(12.0))
+                    .bg(theme::obsidian_well())
+                    .border_1()
+                    .border_color(theme::gold_hairline())
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(5.0))
                     .child(
                         div()
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::gold_muted())
+                            .child("RUNTIME DIAGNOSTICS"),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::FONT_UI)
                             .text_size(px(11.0))
+                            .text_color(if self.sidecar.is_some() {
+                                theme::emerald()
+                            } else {
+                                theme::pewter()
+                            })
+                            .child(diag_sidecar),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(10.5))
                             .text_color(theme::pewter())
                             .child(SharedString::from(format!(
-                                "PunyPumpkin: {}",
+                                "Server: {}",
                                 self.store.settings.pumpkin_bin.display()
                             ))),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(10.5))
                             .text_color(theme::pewter())
                             .child(SharedString::from(format!(
-                                "PunyHorizon: {}",
+                                "Client: {}",
                                 self.store.settings.horizon_bin.display()
                             ))),
                     ),
@@ -1712,7 +1970,7 @@ impl GuildmarkLauncher {
             .gap(px(14.0))
             .child(self.text_input_box(
                 "input-player-name",
-                "OFFLINE / CO-OP PLAYER NAME (MAX 16 CHARS)",
+                "ADVENTURER NAME (MAX 16 CHARS)",
                 &self.player_name_buf,
                 "Vaspy",
                 TextField::PlayerName,
@@ -1721,32 +1979,34 @@ impl GuildmarkLauncher {
             .child(
                 div()
                     .p(px(12.0))
-                    .rounded(px(6.0))
-                    .bg(theme::iron_well())
+                    .bg(theme::obsidian_well())
                     .border_1()
-                    .border_color(theme::gold_subtle())
+                    .border_color(theme::gold_hairline())
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(5.0))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(10.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::gold_bright())
-                            .child("PERSISTENT CHRONICLE UUIDv4 (offline_identity.json)"),
+                            .text_color(theme::gold_muted())
+                            .child("PERSISTENT CHRONICLE UUIDv4"),
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .text_color(theme::parchment())
+                            .font_family(theme::FONT_UI)
+                            .text_size(px(12.0))
+                            .text_color(theme::parchment_light())
                             .child(SharedString::from(uuid)),
                     )
                     .child(
                         div()
+                            .font_family(theme::FONT_UI)
                             .text_size(px(11.0))
                             .text_color(theme::pewter())
                             .child(
-                                "Preserves RPG progression, guild membership, and inventories across Solo & Co-Op sessions without requiring Microsoft auth.",
+                                "Preserves RPG progression, guild ranks, and inventories across Solo & Co-Op sessions without Microsoft login.",
                             ),
                     ),
             )
@@ -1763,40 +2023,23 @@ impl Render for GuildmarkLauncher {
             .on_key_down(cx.listener(Self::handle_key_down))
             .relative()
             .size_full()
-            .bg(theme::iron_base())
+            .bg(theme::obsidian())
             .overflow_hidden()
-            // Layer 0: Full-bleed painterly AAA dark-fantasy hero backdrop PNG!
+            // Layer 0: Unobstructed full-bleed matte-painted dark-fantasy landscape
             .child(
-                img(art.hero_backdrop.clone())
+                img(art.backdrop.clone())
                     .absolute()
                     .inset_0()
                     .size_full()
                     .object_fit(ObjectFit::Cover),
             )
-            // Layer 1: Main chrome layout (Top Bar -> Brand & Breathing Sky -> Co-Op Banner -> Iron CTA Dock)
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(self.render_top_bar(cx))
-                            .child(self.render_hero_brand()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .children(self.render_coop_live_banner(cx))
-                            .child(self.render_bottom_dock(cx)),
-                    ),
-            )
-            // Layer 2: Forged-iron slide-over drawer when active
+            // Layer 1: Asymmetric Left Guild Charter Rail (banner + logo + parchment folio + plaques)
+            .child(self.render_charter_rail(cx))
+            // Layer 2: Minimal floating top-right utility triggers (no navbar!)
+            .child(self.render_corner_controls(cx))
+            // Layer 3: Floating bottom-right Co-Op lantern badge (only while hosting)
+            .children(self.render_coop_lantern_badge(cx))
+            // Layer 4: Clean dark obsidian slide-over drawer when open
             .children(self.render_drawer(cx))
     }
 }
@@ -1817,7 +2060,7 @@ fn run_cli_subcommand(args: &[String]) -> Option<i32> {
                  \n\
                  USAGE:\n\
                    guildmark-launcher                     Open the desktop RPG launcher\n\
-                   guildmark-launcher --check-assets      Verify embedded raster assets & store\n\
+                   guildmark-launcher --check-assets      Verify separated raster layers & store\n\
                    guildmark-launcher --launch-continue   Headless 1-click launch active Chronicle\n\
                    guildmark-launcher --coop-host-daemon --sidecar-port <P> [--direct-port <D>] [--ready-file <F>]\n\
                    guildmark-launcher --coop-guest-bridge --code <INVITE> [--ready-file <F>]"
@@ -1828,10 +2071,14 @@ fn run_cli_subcommand(args: &[String]) -> Option<i32> {
             let art = theme::art();
             let store = LauncherStore::load();
             println!(
-                "ASSETS_OK backdrop={}B crest={}B iron={}B logo={}B chronicles={} active={:?}",
-                art.hero_backdrop.bytes().len(),
-                art.guild_crest.bytes().len(),
-                art.iron_plate.bytes().len(),
+                "ASSETS_OK backdrop={}B banner={}B parchment={}B continue={}B secondary={}B wax={}B crest={}B logo={}B chronicles={} active={:?}",
+                art.backdrop.bytes().len(),
+                art.charter_banner.bytes().len(),
+                art.parchment_card.bytes().len(),
+                art.btn_continue.bytes().len(),
+                art.btn_secondary.bytes().len(),
+                art.wax_seal.bytes().len(),
+                art.crest_emblem.bytes().len(),
                 art.logo.bytes().len(),
                 store.chronicles.len(),
                 store.active().map(|c| c.slug.as_str()),
@@ -1848,9 +2095,16 @@ fn run_cli_subcommand(args: &[String]) -> Option<i32> {
             match sidecar::spawn_sidecar(&dir, &meta, &store.settings) {
                 Ok(sc) => {
                     let target = format!("127.0.0.1:{}", sc.port);
-                    println!("LAUNCHER_SIDECAR_READY target={target} boot_ms={}", sc.boot_ms);
-                    match sidecar::spawn_horizon_client(&dir, &target, &store.settings, &store.identity)
-                    {
+                    println!(
+                        "LAUNCHER_SIDECAR_READY target={target} boot_ms={}",
+                        sc.boot_ms
+                    );
+                    match sidecar::spawn_horizon_client(
+                        &dir,
+                        &target,
+                        &store.settings,
+                        &store.identity,
+                    ) {
                         Ok(mut child) => {
                             let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
                             sc.stop();
@@ -1927,7 +2181,6 @@ fn run_cli_subcommand(args: &[String]) -> Option<i32> {
             }
             println!("COOP_HOST_READY code={code} host_port={}", snap.host_port);
             let _ = std::io::stdout().flush();
-            // Stay alive until stdin closes (controlled cleanly by test harness)
             let stdin = std::io::stdin();
             let mut line = String::new();
             while stdin.lock().read_line(&mut line).unwrap_or(0) > 0 {
@@ -1995,11 +2248,11 @@ fn main() {
     }
 
     gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1240.0), px(740.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1280.0), px(740.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(960.0), px(620.0))),
+                window_min_size: Some(size(px(1060.0), px(680.0))),
                 app_id: Some("guildmark-launcher".into()),
                 ..Default::default()
             },

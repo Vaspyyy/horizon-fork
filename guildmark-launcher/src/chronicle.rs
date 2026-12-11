@@ -28,6 +28,57 @@ pub struct ChronicleMeta {
     pub created_epoch: u64,
 }
 
+impl ChronicleMeta {
+    /// Human-readable RPG chapter/era title shown in the parchment Chronicle folio.
+    #[must_use]
+    pub fn era_title(&self) -> &'static str {
+        match self.world_era {
+            0 | 1 => "Era I — The First Watch",
+            2 => "Era II — The Charter",
+            3 => "Era III — Iron & Guilds",
+            4 => "Era IV — High Realm",
+            _ => "Era V — Age of Wonders",
+        }
+    }
+
+    /// Atmospheric 1-sentence lore flavor matched to this Chronicle's spawn region.
+    #[must_use]
+    pub fn region_lore(&self) -> &'static str {
+        match self.spawn_region.as_str() {
+            "Wildwood" => "Ancient pine canopy and mossy ruins guarding the western marches.",
+            "Rotting Marsh" => "Mist-shrouded fens lit only by stray bog lanterns and forgotten causeways.",
+            "Frozen Peaks" => "Wind-scoured alpine ridges crowned in eternal snow and frostbound passes.",
+            "Ashen Highlands" => "Scorched basalt slopes where embers still drift above the obsidian roads.",
+            "High Crags" => "Sheer terraced spires overlooking deep river gorges and highland forts.",
+            "Shifting Dunes" => "Sun-bleached caravan trails stretching toward sunken desert citadels.",
+            "Sunlit Steppe" => "Wide golden grasslands where distant capitals rise along the horizon.",
+            "Deep Jungle" => "Dense emerald river basins concealing weathered temple stones.",
+            "Open Sea" => "Salt-sprayed coastlines and windswept headlands facing the outer ocean.",
+            "Fungal Isles" => "Quiet twilight shores draped in pale mycelium and coastal fog.",
+            _ => "Rolling river vales and ancient wardfires watching over the eastern road.",
+        }
+    }
+
+    /// Compact relative timestamp for the Chronicles ledger.
+    #[must_use]
+    pub fn last_played_label(&self) -> String {
+        let now = now_epoch();
+        if self.last_played_epoch == 0 || self.last_played_epoch > now {
+            return "Ready".to_owned();
+        }
+        let dt = now - self.last_played_epoch;
+        if dt < 90 {
+            "Just now".to_owned()
+        } else if dt < 3600 {
+            format!("{}m ago", dt / 60)
+        } else if dt < 86_400 {
+            format!("{}h ago", dt / 3600)
+        } else {
+            format!("{}d ago", dt / 86_400)
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LauncherSettings {
     pub active_chronicle: Option<String>,

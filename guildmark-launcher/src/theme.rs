@@ -1,21 +1,36 @@
-//! Dark-iron & burnished-gold RPG design tokens and real embedded raster assets for
-//! Guildmark Launcher (`gpui-fast`).
+//! Refined dark-fantasy RPG palette tokens, engraved serif font constants, and separated
+//! layered raster UI assets for Guildmark Launcher (`gpui-fast`).
 
 use std::sync::{Arc, OnceLock};
 
 use gpui::{Hsla, Image, ImageFormat, rgba};
 
-// Real painted/photorealistic raster assets (ZERO flat SVG slop!)
-const HERO_BACKDROP_PNG: &[u8] = include_bytes!("../assets/hero_backdrop.png");
-const GUILD_CREST_PNG: &[u8] = include_bytes!("../assets/guild_crest.png");
-const IRON_PLATE_PNG: &[u8] = include_bytes!("../assets/iron_plate.png");
+// Separated production raster layers (zero monolithic mockups, zero flat SVG slop)
+const BACKDROP_PNG: &[u8] = include_bytes!("../assets/backdrop.png");
+const CHARTER_BANNER_PNG: &[u8] = include_bytes!("../assets/charter_banner.png");
+const PARCHMENT_CARD_PNG: &[u8] = include_bytes!("../assets/parchment_card.png");
+const BTN_CONTINUE_PNG: &[u8] = include_bytes!("../assets/btn_continue_plaque.png");
+const BTN_SECONDARY_PNG: &[u8] = include_bytes!("../assets/btn_secondary_plaque.png");
+const WAX_SEAL_PNG: &[u8] = include_bytes!("../assets/wax_seal.png");
+const CREST_EMBLEM_PNG: &[u8] = include_bytes!("../assets/crest_emblem.png");
 const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 
-/// Pre-decoded static launcher imagery shared across frames with zero per-frame allocations.
+/// High-contrast engraved display serif for titles & primary plaques.
+pub const FONT_DISPLAY: &str = "Noto Serif Display";
+/// Authentic book serif for parchment Chronicle folio text & lore.
+pub const FONT_SERIF: &str = "Noto Serif";
+/// Clean readable sans-serif for compact metadata & settings controls.
+pub const FONT_UI: &str = "Noto Sans";
+
+/// Pre-decoded separated launcher imagery shared across frames with zero per-frame allocations.
 pub struct LauncherArt {
-    pub hero_backdrop: Arc<Image>,
-    pub guild_crest: Arc<Image>,
-    pub iron_plate: Arc<Image>,
+    pub backdrop: Arc<Image>,
+    pub charter_banner: Arc<Image>,
+    pub parchment_card: Arc<Image>,
+    pub btn_continue: Arc<Image>,
+    pub btn_secondary: Arc<Image>,
+    pub wax_seal: Arc<Image>,
+    pub crest_emblem: Arc<Image>,
     pub logo: Arc<Image>,
 }
 
@@ -24,108 +39,122 @@ static ART: OnceLock<LauncherArt> = OnceLock::new();
 #[must_use]
 pub fn art() -> &'static LauncherArt {
     ART.get_or_init(|| LauncherArt {
-        hero_backdrop: Arc::new(Image::from_bytes(
+        backdrop: Arc::new(Image::from_bytes(ImageFormat::Png, BACKDROP_PNG.to_vec())),
+        charter_banner: Arc::new(Image::from_bytes(
             ImageFormat::Png,
-            HERO_BACKDROP_PNG.to_vec(),
+            CHARTER_BANNER_PNG.to_vec(),
         )),
-        guild_crest: Arc::new(Image::from_bytes(
+        parchment_card: Arc::new(Image::from_bytes(
             ImageFormat::Png,
-            GUILD_CREST_PNG.to_vec(),
+            PARCHMENT_CARD_PNG.to_vec(),
         )),
-        iron_plate: Arc::new(Image::from_bytes(
+        btn_continue: Arc::new(Image::from_bytes(
             ImageFormat::Png,
-            IRON_PLATE_PNG.to_vec(),
+            BTN_CONTINUE_PNG.to_vec(),
+        )),
+        btn_secondary: Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            BTN_SECONDARY_PNG.to_vec(),
+        )),
+        wax_seal: Arc::new(Image::from_bytes(ImageFormat::Png, WAX_SEAL_PNG.to_vec())),
+        crest_emblem: Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            CREST_EMBLEM_PNG.to_vec(),
         )),
         logo: Arc::new(Image::from_bytes(ImageFormat::Png, LOGO_PNG.to_vec())),
     })
 }
 
-/// Forged dark iron base (`#111317`).
-pub fn iron_base() -> Hsla {
-    rgba(0x1113_17FF).into()
+// --- Dark Obsidian & Brushed Bronze Chrome ---
+
+pub fn obsidian() -> Hsla {
+    rgba(0x0E10_14FF).into()
 }
 
-/// Translucent forged iron panel surface (`#14161BE6`).
-pub fn iron_panel() -> Hsla {
-    rgba(0x1416_1BE6).into()
+pub fn obsidian_glass() -> Hsla {
+    rgba(0x1013_19CC).into()
 }
 
-/// Recessed charcoal input/card well (`#0B0D10E0`).
-pub fn iron_well() -> Hsla {
-    rgba(0x0B0D_10E0).into()
+pub fn obsidian_drawer() -> Hsla {
+    rgba(0x1114_1AF2).into()
 }
 
-/// Elevated iron hover tint (`#232730EE`).
-pub fn iron_hover() -> Hsla {
-    rgba(0x2327_30EE).into()
+pub fn obsidian_well() -> Hsla {
+    rgba(0x090B_0EE6).into()
 }
 
-/// Burnished antique gold border (`#C8A253`).
-pub fn gold_border() -> Hsla {
-    rgba(0xC8A2_53FF).into()
+pub fn obsidian_hover() -> Hsla {
+    rgba(0x1F24_2EE6).into()
 }
 
-/// Subtle aged-gold hairline (`#C8A25366`).
-pub fn gold_subtle() -> Hsla {
-    rgba(0xC8A2_5366).into()
-}
-
-/// Highlighted burnished gold (`#E6C472`).
-pub fn gold_bright() -> Hsla {
-    rgba(0xE6C4_72FF).into()
-}
-
-/// Warm Wardfire ember accent (`#E8833A`).
-pub fn ember_glow() -> Hsla {
-    rgba(0xE883_3AFF).into()
-}
-
-/// Soft Wardfire ember wash (`#E8833A38`).
-pub fn ember_wash() -> Hsla {
-    rgba(0xE883_3A38).into()
-}
-
-/// Warm parchment primary text (`#EFE4CE`).
-pub fn parchment() -> Hsla {
-    rgba(0xEFE4_CEFF).into()
-}
-
-/// Muted pewter secondary text (`#A39C8F`).
-pub fn pewter() -> Hsla {
-    rgba(0xA39C_8FFF).into()
-}
-
-/// Deep atmospheric scrim over hero art bottom/top (`#0A0C10C8`).
-pub fn scrim_dark() -> Hsla {
-    rgba(0x0A0C_10C8).into()
-}
-
-/// Lighter top header scrim (`#0A0C1096`).
-pub fn scrim_soft() -> Hsla {
-    rgba(0x0A0C_1096).into()
-}
-
-/// Modal backdrop dimmer (`#06070ACC`).
 pub fn modal_dim() -> Hsla {
-    rgba(0x0607_0ACC).into()
+    rgba(0x0607_0AB8).into()
 }
 
-/// Warm emerald status badge (`#5BB882`).
+// --- Tarnished Brass & Warm Gold Accents ---
+
+pub fn gold_border() -> Hsla {
+    rgba(0xB898_58FF).into()
+}
+
+pub fn gold_hairline() -> Hsla {
+    rgba(0xB898_5852).into()
+}
+
+pub fn gold_bright() -> Hsla {
+    rgba(0xE8CC_88FF).into()
+}
+
+pub fn gold_muted() -> Hsla {
+    rgba(0xA68D_5EFF).into()
+}
+
+pub fn parchment_light() -> Hsla {
+    rgba(0xF0E5_CEFF).into()
+}
+
+pub fn pewter() -> Hsla {
+    rgba(0x9E97_8AFF).into()
+}
+
+pub fn ember_glow() -> Hsla {
+    rgba(0xE48B_3EFF).into()
+}
+
 pub fn emerald() -> Hsla {
-    rgba(0x5BB8_82FF).into()
+    rgba(0x63B8_84FF).into()
 }
 
-/// Soft emerald badge fill (`#1D3B2AC8`).
-pub fn emerald_fill() -> Hsla {
-    rgba(0x1D3B_2AC8).into()
+pub fn crimson_text() -> Hsla {
+    rgba(0xDF6C_62FF).into()
 }
 
-/// Warning/error crimson (`#D8645A`).
-pub fn crimson() -> Hsla {
-    rgba(0xD864_5AFF).into()
+pub fn hover_warm_wash() -> Hsla {
+    rgba(0xF6C8_7818).into()
 }
 
-/// Wardfire blue-gold highlight (`#6BC8E8`).
-pub fn wardfire_blue() -> Hsla {
-    rgba(0x6BC8_E8FF).into()
+pub fn hover_slate_wash() -> Hsla {
+    rgba(0xFFF6_E012).into()
+}
+
+// --- Sepia Ink on Antique Parchment Folio ---
+
+pub fn ink_dark() -> Hsla {
+    rgba(0x2118_10FF).into()
+}
+
+pub fn ink_body() -> Hsla {
+    rgba(0x3B2E_21FF).into()
+}
+
+pub fn ink_muted() -> Hsla {
+    rgba(0x6350_3CFF).into()
+}
+
+pub fn ink_rule() -> Hsla {
+    rgba(0x8A71_5366).into()
+}
+
+pub fn ink_crimson() -> Hsla {
+    rgba(0x7D1E_19FF).into()
 }
