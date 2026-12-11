@@ -1,5 +1,17 @@
 # Horizon
 
+## Personal Fork Rules — PunyHorizon & Guildmark Fusion (Read First)
+
+This checkout is the user's personal fork (**PunyHorizon**, remote `fork` = `https://github.com/Vaspyyy/horizon-fork.git`, branch `feat/punypumpkin-continental-lod`) — **NOT** targeting upstream Horizon MRs. Upstream GitLab claim/MR rules below do **not** apply to personal fork work:
+1. **Push ONLY to `fork`**, NEVER to `origin`. **NEVER** open pull requests or merge requests autonomously.
+2. **Guildmark Fusion Client & Launcher:** PunyHorizon is the native Vulkan client and forked `gpui-fast` **Guildmark Launcher** for **Guildmark Fusion** — a **Solo & Co-Op RPG** (no MMO, no official servers, no vanilla-client fallback, no Java mod loaders, no cosmetics/telemetry bloat) paired with **PunyPumpkin** (local sidecar & Co-Op server) and **Guildmark** (frozen Kotlin gameplay oracle + 241 MB zero-conversion asset corpus).
+3. **Architecture Docs (Start Here):** Read [docs/guildmark-fusion/README.md](docs/guildmark-fusion/README.md). This repo holds a **manifest-verified mirror** ([docs/guildmark-fusion/MANIFEST.json](docs/guildmark-fusion/MANIFEST.json)); do **not** edit mirrored docs directly — edit canonically in PunyPumpkin and sync via `python3 tools/sync_guildmark_docs.py --update-manifest --sync`. Run `python3 tools/sync_guildmark_docs.py --check` anytime to verify you are not reading stale specs.
+4. **CRITICAL BUILD RULE (`-p horizon-game`):** Always build the runnable client executable with `cargo build --profile fast -p horizon-game` (produces `target/fast/horizon-client`). Building `-p horizon-client` only builds `libhorizon_client.rlib` and does **not** relink the binary!
+5. **Shared Crates & Determinism:** Shared Rust crates (`guildmark-*`, and `pumpkin-reterraforged` once migrated in Phase A) must pin one canonical Git `rev` identical to PunyPumpkin's `Cargo.lock` (use untracked local `.cargo/config.toml` `[patch]` overrides while co-developing). Keep `punypumpkin:continental_lod` handshake (`v2` baseline -> `v3` Phase A) and `WorldgenVersion` pinned per Chronicle.
+6. **Three-Tier Interactivity Benchmarks:** Track **Warm Start** (`<1.5s`), **Cold Start** (`<3.5s`), and **New Chronicle** (`<2.5s`) separately using true **Time-To-Interactive (TTI)** (frame presented + spawn physics ready + RPG bootstrap applied + server input round-trip acknowledged), not just first rendered frame.
+
+---
+
 Minecraft: Java Edition 26.3 in Rust (wgpu). Vanilla is the spec; internal perf changes stay vanilla-compatible ([CONTRIBUTING.md](CONTRIBUTING.md#when-it-doesnt-have-to-be-11)).
 Crates, file map, `Game` layout, and server-thread details: [docs/architecture.md](docs/architecture.md).
 
