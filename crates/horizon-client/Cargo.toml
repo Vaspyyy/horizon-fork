@@ -103,10 +103,10 @@ fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
 cap-std = "3"
 cap-fs-ext = "3"
 # Canonical Guildmark Fusion Phase C shared crates (exact Git rev parity with PunyPumpkin).
-guildmark-world = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "8a848862b5e8c37f49ac330b52592edf6658948c" }
-guildmark-protocol = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "8a848862b5e8c37f49ac330b52592edf6658948c" }
-guildmark-assets = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "8a848862b5e8c37f49ac330b52592edf6658948c" }
-guildmark-client = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "8a848862b5e8c37f49ac330b52592edf6658948c", features = ["audio"] }
+guildmark-world = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "cbb162fb542ca998390549ffea4dcc14fee509a8" }
+guildmark-protocol = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "cbb162fb542ca998390549ffea4dcc14fee509a8" }
+guildmark-assets = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "cbb162fb542ca998390549ffea4dcc14fee509a8" }
+guildmark-client = { git = "https://github.com/Vaspyyy/guildmark-rust.git", rev = "cbb162fb542ca998390549ffea4dcc14fee509a8", features = ["audio"] }
 
 [target.'cfg(unix)'.dependencies]
 # The server thread's CPU time per tick (`HORIZON_SPIKES`, spans.rs).

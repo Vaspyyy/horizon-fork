@@ -1,13 +1,18 @@
-//! Guildmark Fusion Phase C client integration inside `PunyHorizon`:
+//! Guildmark Fusion Phase C + Slice D1 client integration inside `PunyHorizon`:
 //! - Zero-conversion 241 MB asset corpus discovery (`--guildmark-assets` / `GUILDMARK_ASSETS_DIR`)
 //! - Wire handlers for `guildmark:hello`, `guildmark:registry_sync`, `guildmark:bootstrap`,
-//!   `guildmark:audio_atmo`, and `guildmark:session`
-//! - Dark-iron & burnished-gold minimal RPG HUD (Health / Focus / Stamina / Warden's Flask / Region pill)
-//! - Calligraphic upper-center Region Entry Banner (`RegionTitle.kt` layout)
+//!   `guildmark:audio_atmo`, `guildmark:session`, and `guildmark:combat`
+//! - Slice D1 action-combat controls: Dodge Roll/Backstep (`V` / `Left Alt`), Warden's Flask (`R`),
+//!   Weapon Skill (`X`), Heavy Attack (`C`), Lock-On (`G`), Shield Guard/Parry sync, and melee combo sync
+//! - Dark-iron & burnished-gold RPG HUD (Health/Focus/Stamina with damage trail & low-HP/exhausted
+//!   feedback, Warden's Flask, Guild Marks, active Death Purse compass, Lock-On target plaque with
+//!   Stance Broken riposte prompt, Wardfire/Combat callouts, and Region Entry Banner)
 
-use super::Game;
+use super::{Game, KeyCode};
 use guildmark_client::ClientEvent;
+use guildmark_protocol::{CHANNEL_COMBAT, CombatC2S, WeaponClass};
 use horizon_client::hud::{HudBatch, rgba};
+use horizon_protocol::packets::{configuration::CustomPayload, play::Serverbound as S};
 
 impl Game<'_> {
     /// Discovers and attaches the zero-conversion Guildmark asset corpus once at game startup.
@@ -43,7 +48,247 @@ impl Game<'_> {
         }
     }
 
-    /// Advances Guildmark fog smoothing, HUD bar easing, Region Entry Banner, and music crossfade.
+    fn send_guildmark_combat(&self, msg: &CombatC2S) {
+        if self.remote.is_some() {
+            self.send(S::CustomPayload(CustomPayload {
+                channel: CHANNEL_COMBAT.into(),
+                data: msg.encode(),
+            }));
+        }
+    }
+
+    fn held_guildmark_weapon_class(&self) -> Option<WeaponClass> {
+        self.inventory
+            .get(self.selected)
+            .and_then(Option::as_ref)
+            .and_then(|stack| WeaponClass::from_item_key(&stack.item))
+    }
+
+    fn is_shield_raised(&self) -> bool {
+        let Some((slot, _)) = self.using else {
+            return false;
+        };
+        let stack = self.stack_in(slot);
+        stack.is_some_and(|s| s.item.contains("shield"))
+    }
+
+    /// Handles Slice D1 action-combat key presses while playing on a Guildmark server.
+    /// Returns `true` if the key was consumed.
+    pub(super) fn handle_guildmark_combat_key(&mut self, key: KeyCode) -> bool {
+        match key {
+            KeyCode::KeyV | KeyCode::AltLeft => {
+                self.guildmark_trigger_dodge();
+                true
+            }
+            KeyCode::KeyR => {
+                self.guildmark_trigger_drink_flask();
+                true
+            }
+            KeyCode::KeyX => {
+                self.guildmark_trigger_weapon_skill();
+                true
+            }
+            KeyCode::KeyC => {
+                self.guildmark_trigger_heavy_attack();
+                true
+            }
+            KeyCode::KeyG if !self.has_quick_actions() => {
+                self.guildmark_toggle_lock_on();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Initiates a Dodge Roll (when moving) or Backstep (when standing still), predicting velocity
+    /// locally and sending authoritative `CombatC2S::StartMove` to PunyPumpkin.
+    fn guildmark_trigger_dodge(&mut self) {
+        let (moving, move_yaw) = if let Some(ref p) = self.player {
+            let [strafe, forward] = p.move_vector;
+            let mag = strafe.hypot(forward);
+            if mag > 0.05 {
+                let rel_deg = (-strafe).atan2(forward).to_degrees();
+                (true, self.yaw + rel_deg)
+            } else {
+                (false, self.yaw)
+            }
+        } else {
+            (false, self.yaw)
+        };
+        let stam = self.guildmark.hud.stamina.value;
+        if let Some(pkt) = self.guildmark.combat.request_dodge(moving, move_yaw, stam) {
+            log::info!(
+                "Horizon: Guildmark combat_input action={} yaw={move_yaw:.1} stam={stam:.1}",
+                if moving { "roll" } else { "backstep" },
+            );
+            self.send_guildmark_combat(&pkt);
+            let _ = self
+                .guildmark
+                .music
+                .play_cue("combat.roll", 0.8, self.guildmark.assets.as_ref());
+        }
+    }
+
+    /// Drinks from the Warden's Flask (`[R]`).
+    fn guildmark_trigger_drink_flask(&mut self) {
+        let owned = self.guildmark.hud.flask_owned;
+        let charges = self.guildmark.hud.flask_charges;
+        if let Some(pkt) = self.guildmark.combat.request_drink_flask(owned, charges) {
+            log::info!(
+                "Horizon: Guildmark combat_input action=drink_flask charges={charges}/{}",
+                self.guildmark.hud.max_flask_charges
+            );
+            self.send_guildmark_combat(&pkt);
+        }
+    }
+
+    /// Triggers the held weapon's Focus-consuming Weapon Skill (`[X]`).
+    fn guildmark_trigger_weapon_skill(&mut self) {
+        let wc = self
+            .held_guildmark_weapon_class()
+            .unwrap_or(WeaponClass::StraightSword);
+        let stam = self.guildmark.hud.stamina.value;
+        let focus = self.guildmark.hud.focus.value;
+        if let Some(pkt) = self
+            .guildmark
+            .combat
+            .request_weapon_skill(wc, self.yaw, stam, focus)
+        {
+            log::info!(
+                "Horizon: Guildmark combat_input action=weapon_skill class={:?} stam={stam:.1} focus={focus:.1}",
+                wc
+            );
+            self.send_guildmark_combat(&pkt);
+            self.swing_arm();
+            if let Some(target_id) = self.guildmark_attack_target(4.8)
+                && let Some(ref active) = self.guildmark.combat.active_move
+            {
+                let strike = CombatC2S::Strike {
+                    seq: active.seq,
+                    window: 0,
+                    targets: vec![target_id],
+                };
+                self.send_guildmark_combat(&strike);
+            }
+        }
+    }
+
+    /// Triggers the held weapon's Heavy Attack (`[C]`).
+    fn guildmark_trigger_heavy_attack(&mut self) {
+        let wc = self
+            .held_guildmark_weapon_class()
+            .unwrap_or(WeaponClass::StraightSword);
+        let stam = self.guildmark.hud.stamina.value;
+        if let Some(pkt) = self
+            .guildmark
+            .combat
+            .request_heavy_attack(wc, self.yaw, stam)
+        {
+            log::info!(
+                "Horizon: Guildmark combat_input action=heavy_attack class={:?} stam={stam:.1}",
+                wc
+            );
+            self.send_guildmark_combat(&pkt);
+            self.swing_arm();
+            if let Some(target_id) = self.guildmark_attack_target(4.4)
+                && let Some(ref active) = self.guildmark.combat.active_move
+            {
+                let strike = CombatC2S::Strike {
+                    seq: active.seq,
+                    window: 0,
+                    targets: vec![target_id],
+                };
+                self.send_guildmark_combat(&strike);
+            }
+        }
+    }
+
+    /// Toggles Lock-On (`[G]`) to the nearest living mob within 20 blocks (preferring mobs near view center).
+    fn guildmark_toggle_lock_on(&mut self) {
+        if self.guildmark.combat.lock_on_target.is_some() {
+            let pkt = self.guildmark.combat.set_lock_on(None);
+            self.send_guildmark_combat(&pkt);
+            log::info!("Horizon: Guildmark combat_input action=lock_on_clear");
+            return;
+        }
+        let target = self.guildmark_nearest_attackable_mob(20.0);
+        let pkt = self.guildmark.combat.set_lock_on(target);
+        self.send_guildmark_combat(&pkt);
+        if target.is_some() {
+            let _ = self
+                .guildmark
+                .music
+                .play_cue("combat.lock_on", 0.75, self.guildmark.assets.as_ref());
+        }
+        log::info!("Horizon: Guildmark combat_input action=lock_on target={target:?}");
+    }
+
+    /// Sends a Slice D1 light combo `StartMove` alongside a remote melee left-click attack.
+    pub(in crate::game) fn guildmark_on_melee_swing(&mut self, _target_id: Option<i32>) {
+        let wc = self
+            .held_guildmark_weapon_class()
+            .unwrap_or(WeaponClass::StraightSword);
+        let (airborne, sprinting) = self
+            .player
+            .as_ref()
+            .map_or((false, false), |p| (!p.ground.on_ground, p.sprinting));
+        let stam = self.guildmark.hud.stamina.value;
+        if let Some(pkt) = self
+            .guildmark
+            .combat
+            .request_light_attack(wc, airborne, sprinting, self.yaw, stam)
+        {
+            self.send_guildmark_combat(&pkt);
+        }
+    }
+
+    fn guildmark_attack_target(&self, max_dist: f64) -> Option<i32> {
+        if let (Some(locked), Some(p)) = (self.guildmark.combat.lock_on_target, self.player.as_ref())
+            && let Some(mob) = self.mobs.iter().find(|m| m.id as i32 == locked && m.alive())
+        {
+            let dx = mob.position.x - p.position.x;
+            let dy = mob.position.y - p.position.y;
+            let dz = mob.position.z - p.position.z;
+            if dx * dx + dy * dy + dz * dz <= max_dist * max_dist {
+                return Some(locked);
+            }
+        }
+        self.guildmark_nearest_attackable_mob(max_dist)
+    }
+
+    fn guildmark_nearest_attackable_mob(&self, max_dist: f64) -> Option<i32> {
+        let p = self.player.as_ref()?;
+        let max_sq = max_dist * max_dist;
+        let yaw_rad = (-self.yaw).to_radians();
+        let fx = f64::from(yaw_rad.sin());
+        let fz = f64::from(yaw_rad.cos());
+        let mut best: Option<(f64, i32)> = None;
+        for mob in &self.mobs {
+            if !mob.alive() {
+                continue;
+            }
+            let dx = mob.position.x - p.position.x;
+            let dy = mob.position.y - p.position.y;
+            let dz = mob.position.z - p.position.z;
+            let dist_sq = dx * dx + dy * dy + dz * dz;
+            if dist_sq > max_sq || dist_sq < 0.01 {
+                continue;
+            }
+            let horiz = dx.hypot(dz).max(0.001);
+            let dot = ((dx * fx + dz * fz) / horiz).clamp(-1.0, 1.0);
+            let is_hostile = mob.kind.category == "monster" || mob.kind.attack_damage > 0.0;
+            // Strongly prefer hostile monsters over passive livestock (chickens/cows/sheep).
+            let hostile_penalty = if is_hostile { 0.0 } else { 25.0 };
+            let score = hostile_penalty + dist_sq.sqrt() * (1.4 - 0.6 * dot);
+            if best.is_none_or(|(b, _)| score < b) {
+                best = Some((score, mob.id as i32));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// Advances Guildmark fog smoothing, HUD bar easing, Region Entry Banner, combat timers,
+    /// dodge velocity impulses, shield guard edge sync, Lock-On tracking, and music crossfade.
     pub(super) fn tick_guildmark(&mut self) {
         let now = std::time::Instant::now();
         let dt = now
@@ -52,13 +297,57 @@ impl Game<'_> {
             .clamp(0.0, 0.25);
         self.guildmark_last_tick = now;
 
-        if self.guildmark.hud.active
-            && let Some(ref player) = self.player
-            && let Ok(hp) = player.health.data.get(player.health.ids.health)
-        {
-            let hp = hp.max(0.0);
-            let max_hp = self.guildmark.hud.health.max.max(hp).max(20.0);
-            self.guildmark.hud.health.set(hp, max_hp);
+        if self.guildmark.hud.active {
+            if let Some(ref player) = self.player
+                && let Ok(hp) = player.health.data.get(player.health.ids.health)
+            {
+                let hp = hp.max(0.0);
+                let max_hp = self.guildmark.hud.health.max.max(hp).max(20.0);
+                self.guildmark.hud.health.set(hp, max_hp);
+            }
+
+            // Sync shield guard state edges for crisp 6-tick server parry timing.
+            let guarding = self.is_shield_raised();
+            if let Some(pkt) = self.guildmark.combat.set_guard(guarding, self.yaw) {
+                self.send_guildmark_combat(&pkt);
+            }
+
+            // Drive crisp Dodge Roll / Backstep horizontal velocity curve.
+            if let Some((vx, vz)) = self.guildmark.combat.poll_dodge_velocity()
+                && let Some(ref mut p) = self.player
+            {
+                p.velocity.x = f64::from(vx);
+                p.velocity.z = f64::from(vz);
+            }
+
+            // Softly steer camera toward Lock-On target (and auto-clear if dead or >24 blocks).
+            if let Some(target_id) = self.guildmark.combat.lock_on_target {
+                let target_pos = self
+                    .mobs
+                    .iter()
+                    .find(|m| m.id as i32 == target_id && m.alive())
+                    .map(|m| m.position);
+                if let (Some(tpos), Some(p)) = (target_pos, self.player.as_ref()) {
+                    let dx = tpos.x - p.position.x;
+                    let dz = tpos.z - p.position.z;
+                    if dx * dx + dz * dz > 24.0 * 24.0 {
+                        let pkt = self.guildmark.combat.set_lock_on(None);
+                        self.send_guildmark_combat(&pkt);
+                    } else if dx.hypot(dz) > 0.25 {
+                        let desired_yaw = (-dx).atan2(dz).to_degrees() as f32;
+                        let mut delta = (desired_yaw - self.yaw) % 360.0;
+                        if delta > 180.0 {
+                            delta -= 360.0;
+                        } else if delta < -180.0 {
+                            delta += 360.0;
+                        }
+                        self.yaw += delta * (dt * 10.0).min(1.0);
+                    }
+                } else {
+                    let pkt = self.guildmark.combat.set_lock_on(None);
+                    self.send_guildmark_combat(&pkt);
+                }
+            }
         }
         self.guildmark.tick(dt);
     }
@@ -118,6 +407,19 @@ impl Game<'_> {
                 }
                 true
             }
+            guildmark_protocol::CHANNEL_COMBAT => {
+                match self.guildmark.handle_combat(data) {
+                    Ok(ClientEvent::CombatUpdated { summary, sfx_cue }) => {
+                        log::info!(
+                            "Horizon: Guildmark combat {summary} cue={}",
+                            sfx_cue.as_deref().unwrap_or("none"),
+                        );
+                    }
+                    Err(e) => log::warn!("Horizon: Guildmark invalid combat payload: {e}"),
+                    _ => {}
+                }
+                true
+            }
             guildmark_protocol::CHANNEL_AUDIO_ATMO => {
                 match self.guildmark.handle_audio_atmo(data) {
                     Ok(ClientEvent::RegionTransition {
@@ -172,15 +474,19 @@ impl Game<'_> {
         }
     }
 
-    /// Draws the dark-iron & burnished-gold minimal RPG HUD (top-left) and calligraphic
-    /// Region Entry Banner (upper-center). Non-interactive overlay: preserves controller focus.
+    /// Draws the dark-iron & burnished-gold minimal RPG HUD (top-left), Death Purse compass,
+    /// Lock-On target plaque (top-center), calligraphic Region Entry Banner, and Combat/Wardfire callouts.
+    /// Non-interactive overlay: preserves controller focus.
     pub(super) fn draw_guildmark_hud(&self, batch: &mut HudBatch) {
         if !self.guildmark.hud.active || self.title.is_some() {
             return;
         }
         let atlas = &self.gui.atlas;
         self.draw_guildmark_vital_bars(batch, atlas);
+        self.draw_guildmark_purse_badge(batch, atlas);
+        self.draw_guildmark_lock_on_plaque(batch, atlas);
         self.draw_guildmark_region_banner(batch, atlas);
+        self.draw_guildmark_combat_toast(batch, atlas);
     }
 
     fn draw_guildmark_vital_bars(
@@ -189,100 +495,328 @@ impl Game<'_> {
         atlas: &horizon_client::hud::HudAtlas,
     ) {
         let hud = &self.guildmark.hud;
+        let combat = &self.guildmark.combat;
         let x = 6.0f32;
         let y = 6.0f32;
-        let panel_w = 114.0f32;
-        let panel_h = 45.0f32;
+        let panel_w = 122.0f32;
+        let panel_h = 50.0f32;
+
+        // Border shifts bright burnished gold on Guard Counter or Parry Flash!
+        let border_col = if combat.parry_flash_secs > 0.0 {
+            rgba(255, 232, 130, 245)
+        } else if combat.guard_counter_ready {
+            rgba(232, 192, 92, 235)
+        } else if combat.staggered {
+            rgba(208, 66, 52, 235)
+        } else {
+            rgba(164, 130, 68, 210)
+        };
 
         // Dark wrought-iron plaque with burnished-gold border & inner bevel.
-        batch.fill(atlas, x - 1.0, y - 1.0, panel_w + 2.0, panel_h + 2.0, rgba(164, 130, 68, 210));
+        batch.fill(atlas, x - 1.0, y - 1.0, panel_w + 2.0, panel_h + 2.0, border_col);
         batch.fill_gradient(
             atlas,
             (x, y, panel_w, panel_h),
             rgba(24, 20, 18, 224),
-            rgba(14, 12, 11, 232),
+            rgba(14, 12, 11, 234),
         );
-        // Subtle top gold sheen hairline.
-        batch.fill(atlas, x + 2.0, y + 1.0, panel_w - 4.0, 1.0, rgba(216, 178, 98, 120));
+        batch.fill(atlas, x + 2.0, y + 1.0, panel_w - 4.0, 1.0, rgba(216, 178, 98, 125));
 
-        // 1. Health bar (crimson with golden damage trail).
+        // 1. Health bar (crimson + golden damage trail + low-HP pulse below 30%).
+        let hp_frac = hud.health.shown_frac();
+        let low_pulse = if hp_frac < 0.30 {
+            ((combat.low_hp_pulse_clock * 7.0).sin() * 0.5 + 0.5) * 45.0
+        } else {
+            0.0
+        };
         draw_bar_row(
             batch,
             atlas,
             x + 5.0,
             y + 5.0,
-            104.0,
+            112.0,
             5.0,
-            hud.health.shown_frac(),
+            hp_frac,
             hud.health.trail_frac(),
-            rgba(166, 38, 38, 255),
-            rgba(208, 62, 58, 255),
+            rgba((166.0 + low_pulse).min(255.0) as u8, 38, 38, 255),
+            rgba((208.0 + low_pulse).min(255.0) as u8, 62, 58, 255),
         );
+
         // 2. Focus bar (sapphire arcane).
         draw_bar_row(
             batch,
             atlas,
             x + 5.0,
             y + 13.0,
-            88.0,
+            94.0,
             4.0,
             hud.focus.shown_frac(),
             hud.focus.trail_frac(),
             rgba(46, 92, 150, 255),
             rgba(78, 134, 204, 255),
         );
-        // 3. Stamina bar (forest emerald).
+
+        // 3. Stamina bar (emerald green; flashes crimson-amber when exhausted!).
+        let (stam_bot, stam_top) = if combat.exhausted_flash_secs > 0.0 {
+            (rgba(182, 58, 42, 255), rgba(226, 112, 68, 255))
+        } else {
+            (rgba(56, 124, 52, 255), rgba(90, 166, 78, 255))
+        };
         draw_bar_row(
             batch,
             atlas,
             x + 5.0,
             y + 20.0,
-            96.0,
+            104.0,
             4.0,
             hud.stamina.shown_frac(),
             hud.stamina.trail_frac(),
-            rgba(56, 124, 52, 255),
-            rgba(90, 166, 78, 255),
+            stam_bot,
+            stam_top,
         );
 
         // Divider hairline.
         batch.fill(atlas, x + 5.0, y + 27.0, panel_w - 10.0, 1.0, rgba(140, 110, 58, 130));
 
-        // 4. Warden's Flask & Era compact footer.
-        let flask_str = format!("Flask {}/{}", hud.flask_charges, hud.max_flask_charges);
-        let rank_str = format!("Era {}", hud.world_era);
+        // 4. Warden's Flask & Guild Marks footer row.
+        let (flask_str, flask_col) = if hud.flask_owned {
+            (
+                format!("Flask {}/{} [R]", hud.flask_charges, hud.max_flask_charges),
+                if hud.flask_charges > 0 {
+                    rgba(232, 198, 122, 245)
+                } else {
+                    rgba(176, 112, 92, 230)
+                },
+            )
+        } else {
+            ("Flask —".to_owned(), rgba(154, 142, 124, 185))
+        };
+        let marks_str = format!("{}m", hud.guild_marks);
         let row1_start = batch.vertices.len();
-        batch.text(atlas, &flask_str, x + 5.0, y + 29.5, rgba(232, 198, 122, 245), true);
-        batch.scale_since(row1_start, x + 5.0, y + 29.5, 0.85, 0.85);
-        let rw = HudBatch::text_width(atlas, &rank_str) * 0.85;
-        let rank_start = batch.vertices.len();
+        batch.text(atlas, &flask_str, x + 5.0, y + 29.5, flask_col, true);
+        batch.scale_since(row1_start, x + 5.0, y + 29.5, 0.80, 0.80);
+
+        let mw = HudBatch::text_width(atlas, &marks_str) * 0.80;
+        let marks_start = batch.vertices.len();
         batch.text(
             atlas,
-            &rank_str,
-            x + panel_w - rw - 5.0,
+            &marks_str,
+            x + panel_w - mw - 5.0,
             y + 29.5,
-            rgba(188, 174, 150, 225),
+            rgba(235, 204, 116, 235),
             true,
         );
-        batch.scale_since(rank_start, x + panel_w - rw - 5.0, y + 29.5, 0.85, 0.85);
+        batch.scale_since(marks_start, x + panel_w - mw - 5.0, y + 29.5, 0.80, 0.80);
 
+        // 5. Region name + active combat state badge (`COUNTER!`, `GUARD`, `STAGGER`, or Era).
         let region_line = if hud.current_region_name.is_empty() {
             hud.current_region_subtitle.as_str()
         } else {
             hud.current_region_name.as_str()
         };
+        let status_tag: String = if combat.parry_flash_secs > 0.0 {
+            "PARRY!".into()
+        } else if combat.guard_counter_ready {
+            "COUNTER".into()
+        } else if combat.staggered {
+            "STAGGER".into()
+        } else if combat.guarding {
+            "GUARD".into()
+        } else if let Some(mv) = combat.active_move_label() {
+            mv.to_uppercase()
+        } else {
+            format!("Era {}", hud.world_era)
+        };
+        let status_col = if combat.parry_flash_secs > 0.0 || combat.guard_counter_ready {
+            rgba(248, 214, 108, 250)
+        } else if combat.staggered {
+            rgba(230, 88, 72, 250)
+        } else {
+            rgba(188, 174, 150, 220)
+        };
+        let sw = HudBatch::text_width(atlas, &status_tag) * 0.72;
+        let status_start = batch.vertices.len();
+        batch.text(
+            atlas,
+            &status_tag,
+            x + panel_w - sw - 5.0,
+            y + 39.0,
+            status_col,
+            true,
+        );
+        batch.scale_since(status_start, x + panel_w - sw - 5.0, y + 39.0, 0.72, 0.72);
+
+        let avail_w = (panel_w - sw - 14.0).max(36.0);
         let label_start = batch.vertices.len();
         batch.text(
             atlas,
             region_line,
             x + 5.0,
-            y + 37.5,
+            y + 39.0,
             rgba(238, 226, 204, 230),
             true,
         );
         let line_w = HudBatch::text_width(atlas, region_line).max(1.0);
-        let s = ((panel_w - 10.0) / line_w).min(0.85).max(0.60);
-        batch.scale_since(label_start, x + 5.0, y + 37.5, s, s);
+        let s = (avail_w / line_w).min(0.78).max(0.55);
+        batch.scale_since(label_start, x + 5.0, y + 39.0, s, s);
+    }
+
+    fn draw_guildmark_purse_badge(
+        &self,
+        batch: &mut HudBatch,
+        atlas: &horizon_client::hud::HudAtlas,
+    ) {
+        let Some(purse) = self.guildmark.combat.active_purse else {
+            return;
+        };
+        let x = 6.0f32;
+        let y = 59.0f32;
+        let w = 122.0f32;
+        let h = 13.0f32;
+        let dist = self.player.as_ref().map_or(0, |p| {
+            let dx = f64::from(purse.pos[0]) + 0.5 - p.position.x;
+            let dy = f64::from(purse.pos[1]) - p.position.y;
+            let dz = f64::from(purse.pos[2]) + 0.5 - p.position.z;
+            (dx * dx + dy * dy + dz * dz).sqrt().round() as i32
+        });
+        batch.fill(atlas, x - 1.0, y - 1.0, w + 2.0, h + 2.0, rgba(168, 62, 52, 215));
+        batch.fill(atlas, x, y, w, h, rgba(22, 14, 14, 226));
+        let txt = format!("Lost Purse: {}m ({dist}b)", purse.amount);
+        let tstart = batch.vertices.len();
+        batch.text(atlas, &txt, x + 4.0, y + 3.0, rgba(242, 198, 128, 245), true);
+        let tw = HudBatch::text_width(atlas, &txt).max(1.0);
+        let s = ((w - 8.0) / tw).min(0.76).max(0.55);
+        batch.scale_since(tstart, x + 4.0, y + 3.0, s, s);
+    }
+
+    fn draw_guildmark_lock_on_plaque(
+        &self,
+        batch: &mut HudBatch,
+        atlas: &horizon_client::hud::HudAtlas,
+    ) {
+        let Some(target_id) = self.guildmark.combat.lock_on_target else {
+            return;
+        };
+        let Some(mob) = self.mobs.iter().find(|m| m.id as i32 == target_id && m.alive()) else {
+            return;
+        };
+        let max_hp = mob.kind.max_health.max(mob.health).max(1.0);
+        let frac = (mob.health / max_hp).clamp(0.0, 1.0);
+        let staggered = self.guildmark.combat.is_entity_staggered(target_id);
+
+        let w = 132.0f32;
+        let h = if staggered { 27.0 } else { 18.0 };
+        let x = (batch.width - w) * 0.5;
+        let y = 7.0f32;
+
+        let border = if staggered {
+            rgba(248, 210, 98, 240)
+        } else {
+            rgba(164, 130, 68, 210)
+        };
+        batch.fill(atlas, x - 1.0, y - 1.0, w + 2.0, h + 2.0, border);
+        batch.fill(atlas, x, y, w, h, rgba(18, 15, 14, 224));
+
+        let raw_name = mob.kind.id.rsplit(':').next().unwrap_or(&mob.kind.id);
+        let title = format!("LOCKED: {}", raw_name.replace('_', " ").to_uppercase());
+        let ts = batch.vertices.len();
+        batch.text(atlas, &title, x + 4.0, y + 2.5, rgba(242, 232, 210, 240), true);
+        batch.scale_since(ts, x + 4.0, y + 2.5, 0.72, 0.72);
+
+        draw_bar_row(
+            batch,
+            atlas,
+            x + 4.0,
+            y + 11.0,
+            w - 8.0,
+            4.0,
+            frac,
+            frac,
+            rgba(168, 38, 38, 255),
+            rgba(216, 66, 58, 255),
+        );
+
+        if staggered {
+            let prompt = "STANCE BROKEN — RIPOSTE";
+            let pw = HudBatch::text_width(atlas, prompt) * 0.72;
+            let ps = batch.vertices.len();
+            batch.text(
+                atlas,
+                prompt,
+                x + (w - pw) * 0.5,
+                y + 17.5,
+                rgba(250, 216, 108, 255),
+                true,
+            );
+            batch.scale_since(ps, x + (w - pw) * 0.5, y + 17.5, 0.72, 0.72);
+        }
+    }
+
+    fn draw_guildmark_combat_toast(
+        &self,
+        batch: &mut HudBatch,
+        atlas: &horizon_client::hud::HudAtlas,
+    ) {
+        let Some(ref toast) = self.guildmark.combat.toast else {
+            return;
+        };
+        let alpha_f = toast.alpha();
+        let alpha_u8 = (alpha_f * 255.0).round() as u8;
+        if alpha_u8 < 6 {
+            return;
+        }
+        let cx = batch.width * 0.5;
+        // Sit below any active Region Entry Banner so banners NEVER overlap!
+        let top = if self.guildmark.active_banner().is_some() {
+            (batch.height * 0.56).max(134.0).round()
+        } else {
+            (batch.height * 0.28).max(74.0).round()
+        };
+
+        let r = ((toast.accent_rgb >> 16) & 0xFF) as u8;
+        let g = ((toast.accent_rgb >> 8) & 0xFF) as u8;
+        let b = (toast.accent_rgb & 0xFF) as u8;
+
+        let title_w = HudBatch::text_width(atlas, &toast.title).max(1.0);
+        let sub_w = HudBatch::text_width(atlas, &toast.subtitle) * 0.82;
+        let box_w = title_w.max(sub_w).max(130.0).min(batch.width - 40.0) + 24.0;
+        let box_h = 26.0f32;
+        let bx = cx - box_w * 0.5;
+
+        batch.fill(
+            atlas,
+            bx - 1.0,
+            top - 1.0,
+            box_w + 2.0,
+            box_h + 2.0,
+            rgba(r, g, b, (f32::from(alpha_u8) * 0.85) as u8),
+        );
+        batch.fill(
+            atlas,
+            bx,
+            top,
+            box_w,
+            box_h,
+            rgba(16, 13, 12, (f32::from(alpha_u8) * 0.86) as u8),
+        );
+        batch.text(
+            atlas,
+            &toast.title,
+            cx - title_w * 0.5,
+            top + 4.0,
+            rgba(248, 236, 208, alpha_u8),
+            true,
+        );
+        let sub_start = batch.vertices.len();
+        batch.text(
+            atlas,
+            &toast.subtitle,
+            cx - sub_w * 0.5,
+            top + 15.0,
+            rgba(218, 204, 178, alpha_u8),
+            true,
+        );
+        batch.scale_since(sub_start, cx - sub_w * 0.5, top + 15.0, 0.82, 0.82);
     }
 
     fn draw_guildmark_region_banner(
@@ -298,7 +832,7 @@ impl Game<'_> {
             return;
         }
         let cx = batch.width * 0.5;
-        // Sit cleanly below both the top-left vital plaque (y<=51) and top-right vanilla toasts (y<=64).
+        // Sit cleanly below both the top-left vital plaque (y<=56) and top-right vanilla toasts (y<=64).
         let top = (batch.height * 0.30).max(76.0).round() + banner.rise_px;
 
         let title_w = HudBatch::text_width(atlas, &banner.title).max(1.0);
@@ -306,7 +840,6 @@ impl Game<'_> {
         let scaled_title_w = title_w * scale;
         let rule_w = (scaled_title_w + 76.0).min(batch.width - 72.0).max(150.0);
 
-        // Soft dark atmospheric backing band behind the banner for razor readability over any sky.
         let band_h = if banner.new_region_label.is_some() { 54.0 } else { 44.0 };
         let band_y = if banner.new_region_label.is_some() {
             top - 15.0
@@ -328,7 +861,6 @@ impl Game<'_> {
             rgba(10, 9, 8, 0),
         );
 
-        // Optional "NEW REGION DISCOVERED" burnished-gold overline.
         if let Some(over) = banner.new_region_label {
             let ow = HudBatch::text_width(atlas, over);
             let over_start = batch.vertices.len();
@@ -343,7 +875,6 @@ impl Game<'_> {
             batch.scale_since(over_start, cx, top - 11.0, 0.85, 0.85);
         }
 
-        // Large calligraphic Region Title (`2.0x` scaled ivory parchment with drop shadow).
         let title_start = batch.vertices.len();
         batch.text(
             atlas,
@@ -355,18 +886,15 @@ impl Game<'_> {
         );
         batch.scale_since(title_start, cx, top, scale, scale);
 
-        // Gilded horizontal rule + centered diamond filigree (`RegionTitle.kt` divider).
         let rule_y = top + 9.0 * scale + 5.0;
         let half_rule = rule_w * 0.5;
         let gold_mid = rgba(208, 170, 96, alpha_u8);
         let gold_soft = rgba(176, 138, 68, (alpha_u8 as f32 * 0.45) as u8);
-        // Outer tapered segments + inner bright gold core.
         batch.fill(atlas, cx - half_rule, rule_y, half_rule * 0.4, 1.0, gold_soft);
         batch.fill(atlas, cx - half_rule * 0.6, rule_y, half_rule * 0.6 - 6.0, 1.0, gold_mid);
         batch.fill(atlas, cx + 6.0, rule_y, half_rule * 0.6 - 6.0, 1.0, gold_mid);
         batch.fill(atlas, cx + half_rule * 0.6, rule_y, half_rule * 0.4, 1.0, gold_soft);
 
-        // Centered rotated diamond ornament (`7x7` GUI px).
         let dy = rule_y + 0.5;
         batch.fill_quad(
             atlas,
@@ -389,7 +917,6 @@ impl Game<'_> {
             rgba(255, 244, 210, alpha_u8),
         );
 
-        // Soft parchment Region Subtitle below the rule.
         let sub_w = HudBatch::text_width(atlas, &banner.subtitle);
         batch.text(
             atlas,
@@ -415,7 +942,6 @@ fn draw_bar_row(
     bottom_color: u32,
     top_color: u32,
 ) {
-    // Iron recess frame + gold rim.
     batch.fill(atlas, x - 1.0, y - 1.0, w + 2.0, h + 2.0, rgba(96, 78, 48, 200));
     batch.fill(atlas, x, y, w, h, rgba(12, 10, 9, 240));
 

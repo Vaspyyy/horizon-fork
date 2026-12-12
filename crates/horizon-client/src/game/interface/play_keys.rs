@@ -38,6 +38,15 @@ impl Game<'_> {
         if key == KeyCode::Escape && self.mod_browser_back() {
             return Ok(());
         }
+        // Guildmark Fusion Slice D1 action-combat keybinds (Dodge Roll, Warden's Flask,
+        // Weapon Skill, Heavy Attack, Lock-On).
+        if self.screen == Screen::Playing
+            && self.guildmark.hud.active
+            && !self.spectator()
+            && self.handle_guildmark_combat_key(key)
+        {
+            return Ok(());
+        }
         if self.remote.is_some() && self.remote_key(key)? {
             return Ok(());
         }

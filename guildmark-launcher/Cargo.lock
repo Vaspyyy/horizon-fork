@@ -2530,7 +2530,7 @@ dependencies = [
 [[package]]
 name = "guildmark-world"
 version = "0.1.0"
-source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=8a848862b5e8c37f49ac330b52592edf6658948c#8a848862b5e8c37f49ac330b52592edf6658948c"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=cbb162fb542ca998390549ffea4dcc14fee509a8#cbb162fb542ca998390549ffea4dcc14fee509a8"
 dependencies = [
  "pumpkin-reterraforged",
 ]
@@ -4462,7 +4462,7 @@ dependencies = [
 [[package]]
 name = "pumpkin-reterraforged"
 version = "0.1.0"
-source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=8a848862b5e8c37f49ac330b52592edf6658948c#8a848862b5e8c37f49ac330b52592edf6658948c"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=cbb162fb542ca998390549ffea4dcc14fee509a8#cbb162fb542ca998390549ffea4dcc14fee509a8"
 
 [[package]]
 name = "pxfm"

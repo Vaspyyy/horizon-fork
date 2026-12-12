@@ -10,6 +10,9 @@ impl Game<'_> {
             if !self.held_range_allows(distance) {
                 return false;
             }
+            if self.guildmark.hud.active {
+                self.guildmark_on_melee_swing(Some(id));
+            }
             self.send(S::Attack(play::Attack { id }));
             let kind = format!(
                 "minecraft:{}",
