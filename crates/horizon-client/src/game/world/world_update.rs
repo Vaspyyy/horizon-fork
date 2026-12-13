@@ -47,6 +47,7 @@ impl Game<'_> {
             remote.session.cancel_far_terrain();
         }
         self.lod = None;
+        self.continental_lod_source = None;
         self.lod_source_attempted = false;
         self.lod_observe.clear();
         self.far_beacons.clear();
@@ -60,6 +61,62 @@ impl Game<'_> {
     pub(super) fn clear_lod_for_world_entry(&mut self) {
         self.clear_lod();
         self.lod_first_load = true;
+    }
+    /// Live-updates the active `ContinentalLodSource` with a new `(world_era, built_wonders_mask)`
+    /// and selectively refreshes nearby Wonder & Capital far-LOD columns so newly constructed
+    /// Era V World-Wonders immediately appear on the 256-chunk Vulkan horizon without reconnecting.
+    pub(in crate::game) fn refresh_continental_lod_era_and_wonders(
+        &mut self,
+        world_era: u8,
+        built_wonders_mask: u64,
+        reason: &str,
+    ) {
+        let clamped_era = world_era.clamp(1, 5);
+        self.guildmark.hud.world_era = clamped_era;
+        self.guildmark.hud.built_wonders_mask = built_wonders_mask;
+        self.guildmark
+            .empire
+            .apply_bootstrap_lod(clamped_era, built_wonders_mask);
+        let _ = self.guildmark.empire.take_lod_refresh();
+
+        if let Some(remote) = self.remote.as_mut()
+            && let Some(ref mut info) = remote.continental_lod
+        {
+            info.world_era = clamped_era;
+            info.built_wonders_mask = built_wonders_mask;
+        }
+
+        let (px, pz) = self.player.as_ref().map_or((0, 0), |p| {
+            (p.position.x.floor() as i32, p.position.z.floor() as i32)
+        });
+
+        if let Some(ref src) = self.continental_lod_source {
+            let changed = src.update_era_and_wonders(clamped_era, built_wonders_mask);
+            let mut site_bounds = src.wonder_and_capital_bounds(px, pz, 8_192);
+            for wonder in &self.guildmark.empire.wonders {
+                let [wx, _, wz] = wonder.anchor_pos;
+                site_bounds.push([wx - 96, wz - 96, wx + 96, wz + 96]);
+            }
+            let site_count = site_bounds.len();
+            if let Some(lod) = self.lod.as_mut() {
+                for area in site_bounds {
+                    lod.refresh(area, (1, 1024));
+                }
+                // Also sweep coarse horizon tiles around the camera so distant Wonder spires
+                // at 180–288 chunks away resample immediately without tearing down the LOD cache.
+                lod.refresh(
+                    [px - 4_608, pz - 4_608, px + 4_608, pz + 4_608],
+                    (4, 1024),
+                );
+            }
+            log::info!(
+                "Horizon: Guildmark lod_refresh era={clamped_era} wonders=0x{built_wonders_mask:x} changed={changed} sites={site_count} reason=\"{reason}\""
+            );
+        } else {
+            log::info!(
+                "Horizon: Guildmark lod_refresh queued era={clamped_era} wonders=0x{built_wonders_mask:x} reason=\"{reason}\""
+            );
+        }
     }
     pub(super) fn prepare_lod(&mut self) {
         let in_world = self.renderer.is_some() && self.player.is_some() && self.title.is_none();
@@ -148,17 +205,19 @@ impl Game<'_> {
                         });
                     terrain::Bobby::new(bobby, decode, self.res.facts())
                 });
+                let continental_src = (remote.level == "minecraft:overworld")
+                    .then_some(remote.continental_lod)
+                    .flatten()
+                    .map(|info| {
+                        horizon_client::punypumpkin_lod::ContinentalLodSource::new(
+                            info,
+                            self.pack.assets.registry,
+                            self.res.biomes(),
+                        )
+                    });
+                self.continental_lod_source = continental_src.clone();
                 let fallback: Option<Arc<dyn horizon_client::streaming::LodSource>> =
-                    (remote.level == "minecraft:overworld")
-                        .then_some(remote.continental_lod)
-                        .flatten()
-                        .map(|info| {
-                            horizon_client::punypumpkin_lod::ContinentalLodSource::new(
-                                info,
-                                self.pack.assets.registry,
-                                self.res.biomes(),
-                            ) as _
-                        });
+                    continental_src.map(|src| src as _);
                 terrain::ServerTerrain::with_bobby_and_fallback(dir, bobby, fallback) as _
             }),
             _ => Some(self.streaming.lod_source()),

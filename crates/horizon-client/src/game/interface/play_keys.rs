@@ -38,12 +38,12 @@ impl Game<'_> {
         if key == KeyCode::Escape && self.mod_browser_back() {
             return Ok(());
         }
-        // Guildmark Fusion Slice D1 action-combat keybinds (Dodge Roll, Warden's Flask,
-        // Weapon Skill, Heavy Attack, Lock-On).
+        // Guildmark Fusion Slices D1–D6 RPG panels, World Map (M), Ledger (L), Dialogue/Settlement (O),
+        // Empire (K), Instanced Boss Loot Claim (F), Ship Helm controls, and D1 action-combat keybinds.
         if self.screen == Screen::Playing
             && self.guildmark.hud.active
             && !self.spectator()
-            && self.handle_guildmark_combat_key(key)
+            && self.handle_guildmark_key(key)
         {
             return Ok(());
         }

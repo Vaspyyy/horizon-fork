@@ -219,7 +219,7 @@ impl Game<'_> {
         if !self.settings.horizon.fog {
             horizon_client::fog::clear_distance_fog(&mut fog, &input);
         }
-        // Guildmark Phase C regional atmospheric fog tint & smooth haze closure (HDR-safe: finite [0..1] pre-tonemap).
+        // Guildmark Phase C + D5 regional & seasonal atmospheric fog tint & smooth haze closure (HDR-safe: finite [0..1] pre-tonemap).
         if self.title.is_none()
             && fog_type == FogType::Atmospheric
             && self.guildmark.atmosphere.active
@@ -228,7 +228,16 @@ impl Game<'_> {
                 [fog.color[0], fog.color[1], fog.color[2]],
                 fog.environmental_end,
             );
-            fog.color = [tinted_rgb[0], tinted_rgb[1], tinted_rgb[2], fog.color[3]];
+            let season_rgb = self
+                .guildmark
+                .sea
+                .apply_season_foliage_tint(tinted_rgb, 0.20);
+            fog.color = [
+                season_rgb[0].clamp(0.0, 1.0),
+                season_rgb[1].clamp(0.0, 1.0),
+                season_rgb[2].clamp(0.0, 1.0),
+                fog.color[3],
+            ];
             if self.settings.horizon.fog && tinted_end < fog.environmental_end {
                 fog.environmental_end = tinted_end;
                 fog.sky_end = fog.sky_end.min(tinted_end * 1.15);

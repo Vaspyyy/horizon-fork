@@ -1,16 +1,24 @@
-//! Guildmark Fusion Phase C + Slice D1 client integration inside `PunyHorizon`:
+//! Guildmark Fusion Phase C + Slices D1–D6 client integration inside `PunyHorizon`:
 //! - Zero-conversion 241 MB asset corpus discovery (`--guildmark-assets` / `GUILDMARK_ASSETS_DIR`)
-//! - Wire handlers for `guildmark:hello`, `guildmark:registry_sync`, `guildmark:bootstrap`,
-//!   `guildmark:audio_atmo`, `guildmark:session`, and `guildmark:combat`
+//! - Wire handlers for all 13 `guildmark:*` channels (`hello`, `registry_sync`, `bootstrap`,
+//!   `audio_atmo`, `session`, `combat`, `quest`, `world_map`, `dialogue`, `settlement`,
+//!   `story`, `sea`, `empire`)
 //! - Slice D1 action-combat controls: Dodge Roll/Backstep (`V` / `Left Alt`), Warden's Flask (`R`),
 //!   Weapon Skill (`X`), Heavy Attack (`C`), Lock-On (`G`), Shield Guard/Parry sync, and melee combo sync
-//! - Dark-iron & burnished-gold RPG HUD (Health/Focus/Stamina with damage trail & low-HP/exhausted
-//!   feedback, Warden's Flask, Guild Marks, active Death Purse compass, Lock-On target plaque with
-//!   Stance Broken riposte prompt, Wardfire/Combat callouts, and Region Entry Banner)
+//! - Slices D2–D6 interactive RPG overlays, panels (`M`/`L`/`O`/`K`/`F`), multi-crew Ship Helm
+//!   forwarding, voiced NPC dialogue `.ogg` playback, and live Era V World-Wonder horizon LOD refresh
 
 use super::{Game, KeyCode};
 use guildmark_client::ClientEvent;
-use guildmark_protocol::{CHANNEL_COMBAT, CombatC2S, WeaponClass};
+use guildmark_protocol::d2_contracts::{QuestC2S, WorldMapC2S};
+use guildmark_protocol::d3_world::{DialogueC2S, SettlementC2S};
+use guildmark_protocol::d4_story::StoryC2S;
+use guildmark_protocol::d5_sea::SeaC2S;
+use guildmark_protocol::d6_empire::EmpireC2S;
+use guildmark_protocol::{
+    CHANNEL_COMBAT, CHANNEL_DIALOGUE, CHANNEL_EMPIRE, CHANNEL_QUEST, CHANNEL_SEA,
+    CHANNEL_SETTLEMENT, CHANNEL_STORY, CHANNEL_WORLD_MAP, CombatC2S, WeaponClass,
+};
 use horizon_client::hud::{HudBatch, rgba};
 use horizon_protocol::packets::{configuration::CustomPayload, play::Serverbound as S};
 
@@ -48,12 +56,62 @@ impl Game<'_> {
         }
     }
 
-    fn send_guildmark_combat(&self, msg: &CombatC2S) {
+    fn send_guildmark_payload(&self, channel: &str, data: Vec<u8>) {
         if self.remote.is_some() {
             self.send(S::CustomPayload(CustomPayload {
-                channel: CHANNEL_COMBAT.into(),
-                data: msg.encode(),
+                channel: channel.into(),
+                data,
             }));
+        }
+    }
+
+    fn send_guildmark_combat(&self, msg: &CombatC2S) {
+        self.send_guildmark_payload(CHANNEL_COMBAT, msg.encode());
+    }
+
+    pub(super) fn send_guildmark_quest(&self, msg: &QuestC2S) {
+        self.send_guildmark_payload(CHANNEL_QUEST, msg.encode());
+    }
+
+    pub(super) fn send_guildmark_world_map(&self, msg: &WorldMapC2S) {
+        self.send_guildmark_payload(CHANNEL_WORLD_MAP, msg.encode());
+    }
+
+    pub(super) fn send_guildmark_dialogue(&self, msg: &DialogueC2S) {
+        self.send_guildmark_payload(CHANNEL_DIALOGUE, msg.encode());
+    }
+
+    pub(super) fn send_guildmark_settlement(&self, msg: &SettlementC2S) {
+        self.send_guildmark_payload(CHANNEL_SETTLEMENT, msg.encode());
+    }
+
+    pub(super) fn send_guildmark_story(&self, msg: &StoryC2S) {
+        self.send_guildmark_payload(CHANNEL_STORY, msg.encode());
+    }
+
+    pub(super) fn send_guildmark_sea(&self, msg: &SeaC2S) {
+        self.send_guildmark_payload(CHANNEL_SEA, msg.encode());
+    }
+
+    pub(super) fn send_guildmark_empire(&self, msg: &EmpireC2S) {
+        self.send_guildmark_payload(CHANNEL_EMPIRE, msg.encode());
+    }
+
+    pub(super) fn resolve_guildmark_ogg(&self, event_key: &str) -> String {
+        self.guildmark
+            .assets
+            .as_ref()
+            .and_then(|a| a.resolve_sound_ogg(event_key, 0).ok())
+            .map_or_else(
+                || "unresolved".to_owned(),
+                |p| p.to_string_lossy().into_owned(),
+            )
+    }
+
+    fn sync_guildmark_local_uuid(&mut self) {
+        if self.remote.is_some() && self.guildmark.sea.local_player_uuid.is_none() {
+            let uuid = horizon_protocol::crypto::uuid_string(self.own_uuid());
+            self.guildmark.sea.set_local_player_uuid(&uuid);
         }
     }
 
@@ -262,9 +320,20 @@ impl Game<'_> {
         let yaw_rad = (-self.yaw).to_radians();
         let fx = f64::from(yaw_rad.sin());
         let fz = f64::from(yaw_rad.cos());
+        let active_boss_entity = self
+            .guildmark
+            .story
+            .active_boss
+            .as_ref()
+            .map(|b| b.entity_id);
         let mut best: Option<(f64, i32)> = None;
         for mob in &self.mobs {
-            if !mob.alive() {
+            if !mob.alive()
+                || matches!(
+                    &*mob.kind.id,
+                    "minecraft:player" | "minecraft:mannequin" | "minecraft:villager"
+                )
+            {
                 continue;
             }
             let dx = mob.position.x - p.position.x;
@@ -276,10 +345,13 @@ impl Game<'_> {
             }
             let horiz = dx.hypot(dz).max(0.001);
             let dot = ((dx * fx + dz * fz) / horiz).clamp(-1.0, 1.0);
-            let is_hostile = mob.kind.category == "monster" || mob.kind.attack_damage > 0.0;
-            // Strongly prefer hostile monsters over passive livestock (chickens/cows/sheep).
+            let is_active_boss = active_boss_entity == Some(mob.id as i32);
+            let is_hostile =
+                is_active_boss || mob.kind.category == "monster" || mob.kind.attack_damage > 0.0;
+            // Strongly prefer the active Field Boss, then hostile monsters over passive livestock.
+            let boss_bonus = if is_active_boss { -50.0 } else { 0.0 };
             let hostile_penalty = if is_hostile { 0.0 } else { 25.0 };
-            let score = hostile_penalty + dist_sq.sqrt() * (1.4 - 0.6 * dot);
+            let score = boss_bonus + hostile_penalty + dist_sq.sqrt() * (1.4 - 0.6 * dot);
             if best.is_none_or(|(b, _)| score < b) {
                 best = Some((score, mob.id as i32));
             }
@@ -296,6 +368,8 @@ impl Game<'_> {
             .as_secs_f32()
             .clamp(0.0, 0.25);
         self.guildmark_last_tick = now;
+
+        self.sync_guildmark_local_uuid();
 
         if self.guildmark.hud.active {
             if let Some(ref player) = self.player
@@ -348,8 +422,47 @@ impl Game<'_> {
                     self.send_guildmark_combat(&pkt);
                 }
             }
+
+            // Forward 20 Hz Ship Helm WASD / anchor / bell controls when seated at Helm.
+            self.tick_guildmark_ship_helm(dt);
         }
+
+        let prev_dialogue_line = self
+            .guildmark
+            .living_world
+            .dialogue
+            .open
+            .then_some((
+                self.guildmark.living_world.dialogue.session_id,
+                self.guildmark.living_world.dialogue.active_line_idx,
+            ));
         self.guildmark.tick(dt);
+        if self.guildmark.living_world.dialogue.open {
+            let cur = (
+                self.guildmark.living_world.dialogue.session_id,
+                self.guildmark.living_world.dialogue.active_line_idx,
+            );
+            if prev_dialogue_line.is_some_and(|prev| prev != cur)
+                && let Some(line) = self
+                    .guildmark
+                    .living_world
+                    .dialogue
+                    .lines
+                    .get(cur.1)
+                && !line.voice_key.is_empty()
+            {
+                let ogg = self.resolve_guildmark_ogg(&line.voice_key);
+                log::info!(
+                    "Horizon: Guildmark dialogue_voice session={} line={} cue={} ogg={ogg}",
+                    cur.0,
+                    cur.1,
+                    line.voice_key,
+                );
+            }
+        }
+        if let Some((era, mask)) = self.guildmark.empire.take_lod_refresh() {
+            self.refresh_continental_lod_era_and_wonders(era, mask, "empire_state");
+        }
     }
 
     /// Dispatches a `guildmark:*` custom payload into `GuildmarkClientState`.
@@ -392,6 +505,7 @@ impl Game<'_> {
                 true
             }
             guildmark_protocol::CHANNEL_BOOTSTRAP => {
+                self.sync_guildmark_local_uuid();
                 match self.guildmark.handle_bootstrap(data) {
                     Ok(ClientEvent::Bootstrapped {
                         chronicle_id,
@@ -416,6 +530,145 @@ impl Game<'_> {
                         );
                     }
                     Err(e) => log::warn!("Horizon: Guildmark invalid combat payload: {e}"),
+                    _ => {}
+                }
+                true
+            }
+            guildmark_protocol::CHANNEL_QUEST => {
+                match self.guildmark.handle_quest(data) {
+                    Ok(ClientEvent::QuestUpdated { summary, sfx_cue }) => {
+                        log::info!(
+                            "Horizon: Guildmark {summary} cue={}",
+                            sfx_cue.as_deref().unwrap_or("none"),
+                        );
+                    }
+                    Err(e) => log::warn!("Horizon: Guildmark invalid quest payload: {e}"),
+                    _ => {}
+                }
+                true
+            }
+            guildmark_protocol::CHANNEL_WORLD_MAP => {
+                match self.guildmark.handle_world_map(data) {
+                    Ok(ClientEvent::WorldMapUpdated { summary, sfx_cue }) => {
+                        log::info!(
+                            "Horizon: Guildmark {summary} cue={}",
+                            sfx_cue.as_deref().unwrap_or("none"),
+                        );
+                    }
+                    Err(e) => log::warn!("Horizon: Guildmark invalid world_map payload: {e}"),
+                    _ => {}
+                }
+                true
+            }
+            guildmark_protocol::CHANNEL_DIALOGUE => {
+                let was_open = self.guildmark.living_world.dialogue.open;
+                match self.guildmark.handle_dialogue(data) {
+                    Ok(ClientEvent::DialogueUpdated { summary, sfx_cue }) => {
+                        let ogg = sfx_cue
+                            .as_deref()
+                            .map_or_else(|| "none".to_owned(), |k| self.resolve_guildmark_ogg(k));
+                        log::info!(
+                            "Horizon: Guildmark {summary} cue={} ogg={ogg}",
+                            sfx_cue.as_deref().unwrap_or("none"),
+                        );
+                        if self.guildmark.living_world.dialogue.open && !was_open {
+                            // Auto-open over-the-shoulder dialogue cleanly without colliding with other panels.
+                            self.guildmark.contracts.map_open = false;
+                            self.guildmark.contracts.ledger_open = false;
+                            self.guildmark.contracts.board_open = false;
+                            self.guildmark.empire.close_panel();
+                            self.guildmark_ui.settlement_open = false;
+                            self.capture(false);
+                        } else if was_open
+                            && !self.guildmark.living_world.dialogue.open
+                            && !self.guildmark_any_modal_open()
+                            && self.screen == super::Screen::Playing
+                        {
+                            self.capture(true);
+                        }
+                    }
+                    Err(e) => log::warn!("Horizon: Guildmark invalid dialogue payload: {e}"),
+                    _ => {}
+                }
+                true
+            }
+            guildmark_protocol::CHANNEL_SETTLEMENT => {
+                match self.guildmark.handle_settlement(data) {
+                    Ok(ClientEvent::SettlementUpdated { summary, sfx_cue }) => {
+                        let ogg = sfx_cue
+                            .as_deref()
+                            .map_or_else(|| "none".to_owned(), |k| self.resolve_guildmark_ogg(k));
+                        log::info!(
+                            "Horizon: Guildmark {summary} cue={} ogg={ogg}",
+                            sfx_cue.as_deref().unwrap_or("none"),
+                        );
+                    }
+                    Err(e) => log::warn!("Horizon: Guildmark invalid settlement payload: {e}"),
+                    _ => {}
+                }
+                true
+            }
+            guildmark_protocol::CHANNEL_STORY => {
+                match self.guildmark.handle_story(data) {
+                    Ok(ClientEvent::StoryUpdated {
+                        summary,
+                        sfx_cue,
+                        music_key,
+                    }) => {
+                        let ogg = sfx_cue
+                            .as_deref()
+                            .map_or_else(|| "none".to_owned(), |k| self.resolve_guildmark_ogg(k));
+                        log::info!(
+                            "Horizon: Guildmark {summary} cue={} ogg={ogg} music={}",
+                            sfx_cue.as_deref().unwrap_or("none"),
+                            music_key.as_deref().unwrap_or("none"),
+                        );
+                    }
+                    Err(e) => log::warn!("Horizon: Guildmark invalid story payload: {e}"),
+                    _ => {}
+                }
+                true
+            }
+            guildmark_protocol::CHANNEL_SEA => {
+                self.sync_guildmark_local_uuid();
+                match self.guildmark.handle_sea(data) {
+                    Ok(ClientEvent::SeaUpdated { summary, sfx_cue }) => {
+                        let ogg = sfx_cue
+                            .as_deref()
+                            .map_or_else(|| "none".to_owned(), |k| self.resolve_guildmark_ogg(k));
+                        log::info!(
+                            "Horizon: Guildmark {summary} cue={} ogg={ogg}",
+                            sfx_cue.as_deref().unwrap_or("none"),
+                        );
+                    }
+                    Err(e) => log::warn!("Horizon: Guildmark invalid sea payload: {e}"),
+                    _ => {}
+                }
+                true
+            }
+            guildmark_protocol::CHANNEL_EMPIRE => {
+                match self.guildmark.handle_empire(data) {
+                    Ok(ClientEvent::EmpireUpdated {
+                        summary,
+                        sfx_cue,
+                        lod_refresh,
+                    }) => {
+                        let ogg = sfx_cue
+                            .as_deref()
+                            .map_or_else(|| "none".to_owned(), |k| self.resolve_guildmark_ogg(k));
+                        log::info!(
+                            "Horizon: Guildmark {summary} cue={} ogg={ogg} lod={lod_refresh:?}",
+                            sfx_cue.as_deref().unwrap_or("none"),
+                        );
+                        if let Some((era, mask)) = lod_refresh {
+                            self.refresh_continental_lod_era_and_wonders(
+                                era,
+                                mask,
+                                "empire_s2c",
+                            );
+                        }
+                    }
+                    Err(e) => log::warn!("Horizon: Guildmark invalid empire payload: {e}"),
                     _ => {}
                 }
                 true
@@ -474,9 +727,11 @@ impl Game<'_> {
         }
     }
 
-    /// Draws the dark-iron & burnished-gold minimal RPG HUD (top-left), Death Purse compass,
-    /// Lock-On target plaque (top-center), calligraphic Region Entry Banner, and Combat/Wardfire callouts.
-    /// Non-interactive overlay: preserves controller focus.
+    /// Draws the always-on dark-iron & burnished-gold RPG HUD overlays (top-left vitals/season/meal/abyss,
+    /// top-center Boss/Lock-On/Siege/War bars, top-right Contract Tracker & Boss Loot callout,
+    /// bottom-center Ship Helm HUD, calligraphic Region/Story/Festival banners, and toasts).
+    /// Interactive modal panels & voiced NPC dialogue are drawn later in `draw_guildmark_modals`
+    /// above vanilla chat & toasts so they are never obstructed.
     pub(super) fn draw_guildmark_hud(&self, batch: &mut HudBatch) {
         if !self.guildmark.hud.active || self.title.is_some() {
             return;
@@ -487,6 +742,17 @@ impl Game<'_> {
         self.draw_guildmark_lock_on_plaque(batch, atlas);
         self.draw_guildmark_region_banner(batch, atlas);
         self.draw_guildmark_combat_toast(batch, atlas);
+        self.draw_guildmark_d2_d6_hud(batch, atlas);
+    }
+
+    /// Draws interactive foreground Guildmark screens (`M` World Map, `L` Guild Ledger, `O` Voiced
+    /// NPC Dialogue / Settlement / Market / Coach, `K` Living Empire) ABOVE vanilla chat & toasts.
+    pub(super) fn draw_guildmark_modals(&self, batch: &mut HudBatch) {
+        if !self.guildmark.hud.active || self.title.is_some() {
+            return;
+        }
+        let atlas = &self.gui.atlas;
+        self.draw_guildmark_d2_d6_modals(batch, atlas);
     }
 
     fn draw_guildmark_vital_bars(
@@ -697,6 +963,16 @@ impl Game<'_> {
         let Some(target_id) = self.guildmark.combat.lock_on_target else {
             return;
         };
+        // Avoid duplicating or overlapping when locked onto the active Field Boss (Boss Bar owns top-center!).
+        if self
+            .guildmark
+            .story
+            .active_boss
+            .as_ref()
+            .is_some_and(|b| b.entity_id == target_id)
+        {
+            return;
+        }
         let Some(mob) = self.mobs.iter().find(|m| m.id as i32 == target_id && m.alive()) else {
             return;
         };
@@ -707,7 +983,11 @@ impl Game<'_> {
         let w = 132.0f32;
         let h = if staggered { 27.0 } else { 18.0 };
         let x = (batch.width - w) * 0.5;
-        let y = 7.0f32;
+        let y = if self.guildmark.story.active_boss.is_some() {
+            46.0f32
+        } else {
+            7.0f32
+        };
 
         let border = if staggered {
             rgba(248, 210, 98, 240)
@@ -930,7 +1210,7 @@ impl Game<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_bar_row(
+pub(super) fn draw_bar_row(
     batch: &mut HudBatch,
     atlas: &horizon_client::hud::HudAtlas,
     x: f32,

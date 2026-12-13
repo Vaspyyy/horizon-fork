@@ -83,17 +83,36 @@ impl Game<'_> {
                     && let Some(remote) = self.remote.as_mut()
                     && remote.continental_lod != Some(info)
                 {
+                    let live_era_or_wonder_only = remote.continental_lod.is_some_and(|prev| {
+                        prev.worldgen_version == info.worldgen_version
+                            && prev.seed == info.seed
+                            && prev.min_y == info.min_y
+                            && prev.height == info.height
+                            && prev.preset_hash == info.preset_hash
+                    });
                     remote.continental_lod = Some(info);
-                    log::info!(
-                        "Horizon: PunyPumpkin Guildmark LOD enabled (worldgen=V{}, seed={}, y={}..{}, era={}, wonders=0x{:x})",
-                        info.worldgen_version.as_u32(),
-                        info.seed,
-                        info.min_y,
-                        info.min_y + info.height,
-                        info.world_era,
-                        info.built_wonders_mask,
-                    );
-                    self.clear_lod();
+                    if live_era_or_wonder_only && self.continental_lod_source.is_some() {
+                        self.refresh_continental_lod_era_and_wonders(
+                            info.world_era,
+                            info.built_wonders_mask,
+                            "continental_lod_v3",
+                        );
+                    } else {
+                        self.guildmark
+                            .empire
+                            .apply_bootstrap_lod(info.world_era, info.built_wonders_mask);
+                        let _ = self.guildmark.empire.take_lod_refresh();
+                        log::info!(
+                            "Horizon: PunyPumpkin Guildmark LOD enabled (worldgen=V{}, seed={}, y={}..{}, era={}, wonders=0x{:x})",
+                            info.worldgen_version.as_u32(),
+                            info.seed,
+                            info.min_y,
+                            info.min_y + info.height,
+                            info.world_era,
+                            info.built_wonders_mask,
+                        );
+                        self.clear_lod();
+                    }
                 }
             }
             // PingDebugMonitor.onPongReceived.

@@ -1307,10 +1307,14 @@ struct Game<'a> {
     ambience: horizon_client::ambience::Ambience,
     /// The sound engine was told the game paused (pauseAllExcept).
     sound_paused: bool,
-    /// Guildmark Fusion Phase C client runtime (synced registries, fog, banner, RPG HUD, music).
+    /// Guildmark Fusion Phase C + D1–D6 client runtime (synced registries, fog, banner, RPG HUD, music).
     guildmark: guildmark_client::GuildmarkClientState,
     /// Wall-clock timestamp of the previous `tick_guildmark` call.
     guildmark_last_tick: Instant,
+    /// Local UI tab/cursor/helm state for Slices D2–D6 Guildmark panels (`guildmark_panels.rs`).
+    guildmark_ui: guildmark_panels::GuildmarkPanelsUi,
+    /// Active `ContinentalLodSource` handle for zero-flicker live Era & World-Wonder horizon refreshes.
+    continental_lod_source: Option<Arc<horizon_client::punypumpkin_lod::ContinentalLodSource>>,
     /// Minecarts whose `MinecartSoundInstance` is playing.
     cart_sounds: HashSet<u32>,
     /// The minecart the riding sounds were started for (`LocalPlayer.startRiding`).
@@ -5517,7 +5521,7 @@ impl Game<'_> {
             // The mod layers under the chat stay under the focused chat.
             self.draw_mod_gui_layers(Some("minecraft:chat"), batch);
         } else if show_hud {
-            if !self.overlay_holds_view() {
+            if !self.overlay_holds_view() && !self.guildmark_any_modal_open() {
                 self.gui_layer("minecraft:chat", batch, |g, batch| g.draw_chat(batch));
             }
             self.gui_layer("minecraft:tab_list", batch, |g, batch| {
@@ -5606,6 +5610,9 @@ impl Game<'_> {
         }
         self.draw_saving_indicator(batch);
         self.draw_every_toast(batch, !show_hud);
+        if show_hud {
+            self.draw_guildmark_modals(batch);
+        }
         if !dialog && self.server_packs.prompt.is_none() {
             self.remote_hud(batch);
             self.draw_editor_overlays(batch);
@@ -10245,6 +10252,13 @@ impl Game<'_> {
                             title.scroll_worlds(d, self.cursor, gui);
                         }
                     }
+                    // Guildmark D2–D6 World Map zoom via mouse wheel when open.
+                    if self.screen == Screen::Playing
+                        && self.guildmark.hud.active
+                        && self.guildmark_panel_wheel(d)
+                    {
+                        return Ok(());
+                    }
                     // MouseHandler.onScroll: the hotbar (or the spectator
                     // menu) takes the wheel only when no screen is open; a
                     // book, lectern, sign or prompt drawn over gameplay is one.
@@ -10464,6 +10478,11 @@ impl Game<'_> {
                     }
                     match self.screen {
                         Screen::Playing => {
+                            if self.guildmark.hud.active
+                                && self.guildmark_panel_mouse(button, pressed)
+                            {
+                                return Ok(());
+                            }
                             if pressed && !self.captured {
                                 self.capture(true);
                                 return Ok(());
@@ -11545,6 +11564,8 @@ impl<'a> Game<'a> {
             sound_paused: false,
             guildmark: guildmark_client::GuildmarkClientState::default(),
             guildmark_last_tick: Instant::now(),
+            guildmark_ui: guildmark_panels::GuildmarkPanelsUi::default(),
+            continental_lod_source: None,
             cart_sounds: HashSet::new(),
             riding_cart_sounds: None,
             riding_sound: None,

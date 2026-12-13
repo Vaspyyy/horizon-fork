@@ -2093,7 +2093,7 @@ dependencies = [
 [[package]]
 name = "guildmark-assets"
 version = "0.1.0"
-source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=cbb162fb542ca998390549ffea4dcc14fee509a8#cbb162fb542ca998390549ffea4dcc14fee509a8"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=e2b434c0c271dfe76d1d59691d955bd32906181d#e2b434c0c271dfe76d1d59691d955bd32906181d"
 dependencies = [
  "serde",
  "serde_json",
@@ -2102,7 +2102,7 @@ dependencies = [
 [[package]]
 name = "guildmark-client"
 version = "0.1.0"
-source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=cbb162fb542ca998390549ffea4dcc14fee509a8#cbb162fb542ca998390549ffea4dcc14fee509a8"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=e2b434c0c271dfe76d1d59691d955bd32906181d#e2b434c0c271dfe76d1d59691d955bd32906181d"
 dependencies = [
  "cpal",
  "guildmark-assets",
@@ -2114,7 +2114,7 @@ dependencies = [
 [[package]]
 name = "guildmark-protocol"
 version = "0.1.0"
-source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=cbb162fb542ca998390549ffea4dcc14fee509a8#cbb162fb542ca998390549ffea4dcc14fee509a8"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=e2b434c0c271dfe76d1d59691d955bd32906181d#e2b434c0c271dfe76d1d59691d955bd32906181d"
 dependencies = [
  "guildmark-world",
 ]
@@ -2122,7 +2122,7 @@ dependencies = [
 [[package]]
 name = "guildmark-world"
 version = "0.1.0"
-source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=cbb162fb542ca998390549ffea4dcc14fee509a8#cbb162fb542ca998390549ffea4dcc14fee509a8"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=e2b434c0c271dfe76d1d59691d955bd32906181d#e2b434c0c271dfe76d1d59691d955bd32906181d"
 dependencies = [
  "pumpkin-reterraforged",
 ]
@@ -5567,7 +5567,7 @@ dependencies = [
 [[package]]
 name = "pumpkin-reterraforged"
 version = "0.1.0"
-source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=cbb162fb542ca998390549ffea4dcc14fee509a8#cbb162fb542ca998390549ffea4dcc14fee509a8"
+source = "git+https://github.com/Vaspyyy/guildmark-rust.git?rev=e2b434c0c271dfe76d1d59691d955bd32906181d#e2b434c0c271dfe76d1d59691d955bd32906181d"
 
 [[package]]
 name = "quick-error"
