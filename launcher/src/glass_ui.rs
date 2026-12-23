@@ -1529,7 +1529,7 @@ pub fn button(id: SharedString, label: SharedString, kind: Kind, t: &Theme) -> S
     #[cfg(all(test, debug_assertions))]
     let d = d.debug_selector({
         let id = id.clone();
-        move || format!("{id}-face").into()
+        move || format!("{id}-face")
     });
     let d = match kind {
         Kind::Primary => {
