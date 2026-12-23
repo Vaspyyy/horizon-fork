@@ -31,7 +31,8 @@ impl Launcher {
             .id("language-list")
             .flex()
             .flex_col()
-            .max_h(px(360.))
+            // Ten and a half rows: the cut one shows that the list scrolls.
+            .max_h(px(378.))
             .overflow_y_scroll();
         for choice in std::iter::once(None).chain(Language::ALL.map(Some)) {
             let id = choice.map_or("system", Language::code);
