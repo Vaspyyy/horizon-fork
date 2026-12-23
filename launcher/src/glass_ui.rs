@@ -187,7 +187,7 @@ pub fn setting_row_stacked(
 pub const CONTROL_HEIGHT: f32 = 38.;
 pub const FIELD_HEIGHT: f32 = 44.;
 
-pub(super) fn control_face(h: f32) -> Div {
+pub(super) fn control_face() -> Div {
     div()
         .relative()
         .flex()
@@ -195,7 +195,6 @@ pub(super) fn control_face(h: f32) -> Div {
         .items_center()
         .justify_center()
         .gap(px(8.))
-        .h(px(h))
         .px(px(14.))
         .rounded(px(radius::CONTROL))
         .font_family(horizon_theme::glass::FONT)
@@ -213,7 +212,8 @@ pub fn disclosure(
     t: &Theme,
 ) -> Stateful<Div> {
     let key = SharedString::from(id);
-    let face = control_face(h)
+    let face = control_face()
+        .h(px(h))
         .id(id)
         .cursor_pointer()
         .text_color(white(ink::FULL))
@@ -1245,7 +1245,8 @@ pub fn progress_button(
     let percent = fraction
         .filter(|f| *f > 0.)
         .map(|f| format!("{:.0}%", (f * 100.).clamp(0., 100.)));
-    control_face(h)
+    control_face()
+        .h(px(h))
         .id(id)
         .min_w(px(120.))
         .cut_straight()
@@ -1271,7 +1272,8 @@ pub fn quiet_icon(
     let label: SharedString = label.into();
     let name = label.clone();
     let a11y_id = id.clone();
-    let d = control_face(h)
+    let d = control_face()
+        .h(px(h))
         .id(id.clone())
         .bg(white(fill::BUTTON))
         .active(|s| s.bg(white(0.18)))
@@ -1522,7 +1524,13 @@ pub fn button(id: SharedString, label: SharedString, kind: Kind, t: &Theme) -> S
     let look = look();
     let name = label.clone();
     let a11y_id = id.clone();
-    let d = control_face(CONTROL_HEIGHT);
+    // The focusable wrapper owns the height so compact and tall actions resize the face too.
+    let d = control_face().h_full();
+    #[cfg(all(test, debug_assertions))]
+    let d = d.debug_selector({
+        let id = id.clone();
+        move || format!("{id}-face").into()
+    });
     let d = match kind {
         Kind::Primary => {
             let id2 = id.clone();
@@ -1567,6 +1575,7 @@ pub fn button(id: SharedString, label: SharedString, kind: Kind, t: &Theme) -> S
         .relative()
         .flex()
         .flex_none()
+        .h(px(CONTROL_HEIGHT))
         .rounded(px(radius::CONTROL))
         .cursor_pointer()
         .child(face);
@@ -2009,6 +2018,38 @@ mod rounded_clip_tests {
             )
         });
         assert_eq!(clips, 1);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn button_faces_match_their_hit_targets(cx: &mut TestAppContext) {
+        let (_, visual) = cx.add_window_view(|_, _| {
+            Shown(|t| {
+                let action = |id: &'static str| {
+                    button(id.into(), "Action".into(), Kind::Secondary, t)
+                        .debug_selector(move || id.into())
+                };
+                div()
+                    .flex()
+                    .items_start()
+                    .child(action("compact").h(px(28.)))
+                    .child(action("small").h(px(32.)))
+                    .child(action("standard"))
+                    .child(action("large").h(px(44.)))
+            })
+        });
+        visual.run_until_parked();
+        for (id, face_id, height) in [
+            ("compact", "compact-face", 28.),
+            ("small", "small-face", 32.),
+            ("standard", "standard-face", 38.),
+            ("large", "large-face", 44.),
+        ] {
+            let target = visual.debug_bounds(id).unwrap();
+            let face = visual.debug_bounds(face_id).unwrap();
+            assert_eq!(target.size.height, px(height));
+            assert_eq!(face.size.height, target.size.height, "{id}");
+        }
     }
 
     #[gpui::test]

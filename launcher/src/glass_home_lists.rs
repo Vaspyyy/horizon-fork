@@ -543,7 +543,8 @@ pub(super) fn danger_button(
     label: SharedString,
     t: &theme::Theme,
 ) -> Stateful<Div> {
-    let face = ui::control_face(ui::CONTROL_HEIGHT)
+    let face = ui::control_face()
+        .h(px(ui::CONTROL_HEIGHT))
         .id(id.clone())
         .cursor_pointer()
         .text_color(ui::danger())
